@@ -290,3 +290,13 @@ func TestNativeArchRosetta(t *testing.T) {
 		t.Errorf("rosetta should not stay on x64 dmg: got rank %d, want 0", got)
 	}
 }
+
+func TestForkUpdateFeedUsesForkRepo(t *testing.T) {
+	t.Setenv("MPG_UPDATE_FEED", "")
+	if got, want := Feed(), "https://api.github.com/repos/v-hiker/MyPlayerGO/releases/latest"; got != want {
+		t.Errorf("Feed() = %q, want %q", got, want)
+	}
+	if got, want := IOSFeed(), "https://api.github.com/repos/v-hiker/MyPlayerGO/releases"; got != want {
+		t.Errorf("IOSFeed() = %q, want %q", got, want)
+	}
+}

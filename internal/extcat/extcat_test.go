@@ -98,3 +98,11 @@ func TestBuiltin(t *testing.T) {
 		t.Errorf("the app itself has no mirrors: %v", us)
 	}
 }
+
+func TestFeedURLUsesUpstreamRepo(t *testing.T) {
+	t.Setenv("MPG_EXTENSIONS_FEED", "")
+	want := "https://github.com/WhiteBr1ck/MyPlayerGO/releases/download/extensions/extensions.json"
+	if got := FeedURL(); got != want {
+		t.Errorf("FeedURL() = %q, want %q", got, want)
+	}
+}

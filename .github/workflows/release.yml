@@ -1,0 +1,204 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.2.501)"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.2.501)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify core checks
+    if: github.repository == 'v-hiker/MyPlayerGO'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Verify release tag matches VERSION and fork update repo
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          TAG_VERSION="${TAG#v}"
+          FILE_VERSION="$(tr -d '[:space:]' < VERSION)"
+          if [ -z "$TAG" ] || [ "$TAG_VERSION" != "$FILE_VERSION" ]; then
+            echo "::error::Release tag '${TAG}' (version '${TAG_VERSION}') does not match VERSION '${FILE_VERSION}'."
+            exit 1
+          fi
+          grep -q 'const Repo = "v-hiker/MyPlayerGO"' internal/buildinfo/buildinfo.go
+          grep -q 'buildinfo.UpstreamRepo' internal/extcat/extcat.go
+          echo "Verified release tag ${TAG} matches VERSION ${FILE_VERSION} and fork update repo"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go tests
+        run: go test -count=1 ./internal/...
+
+  package:
+    name: Package (windows-x64)
+    needs: verify
+    if: github.repository == 'v-hiker/MyPlayerGO'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Inno Setup 7.1.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $isDir = Join-Path $PWD '.tools\InnoSetup'
+          $isExe = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $isExe -UseBasicParsing
+          Start-Process -FilePath $isExe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/DIR=$isDir" -Wait
+          foreach ($req in @('ISCC.exe', 'Languages\ChineseSimplified.isl', 'Languages\ChineseTraditional.isl')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $isDir $req))) {
+              throw "Missing $req in $isDir"
+            }
+          }
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build Windows installer and portable zip
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          MPG_TMDB_KEY: ${{ secrets.MPG_TMDB_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:TAG.TrimStart('v')
+          .\scripts\build-installer.ps1 -Version $ver -SkipTests
+          $releaseDir = Join-Path $PWD 'dist\release'
+          New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+          $setup = Join-Path $PWD "dist\MyPlayerGO-$ver-windows-x64-setup.exe"
+          $portable = Join-Path $PWD "dist\MyPlayerGO-$ver-windows-x64-portable.zip"
+          Copy-Item $setup, $portable $releaseDir -Force
+          $sums = foreach ($f in Get-ChildItem $releaseDir -File | Sort-Object Name) {
+            "$((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($f.Name)"
+          }
+          [System.IO.File]::WriteAllText((Join-Path $releaseDir 'SHA256SUMS.txt'), ($sums -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+          Get-Content (Join-Path $releaseDir 'SHA256SUMS.txt')
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/release/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: package
+    if: github.repository == 'v-hiker/MyPlayerGO'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/release
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          EXTRA_FLAGS=()
+          if [[ "$TAG" == *-* ]]; then
+            EXTRA_FLAGS=(--prerelease)
+          fi
+          NOTES_FILE="docs/releases/${TAG}.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/release/* --clobber
+            if [ -f "$NOTES_FILE" ]; then
+              gh release edit "$TAG" \
+                ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
+                --title "${TAG}" \
+                --notes-file "$NOTES_FILE"
+            else
+              gh release edit "$TAG" \
+                ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
+                --title "${TAG}"
+            fi
+          elif [ -f "$NOTES_FILE" ]; then
+            gh release create "$TAG" dist/release/* \
+              ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
+              --title "${TAG}" \
+              --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" dist/release/* \
+              ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
+              --title "${TAG}" \
+              --generate-notes
+          fi

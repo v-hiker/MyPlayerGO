@@ -1,0 +1,343 @@
+name: Daily Upstream Sync & Release
+
+on:
+  schedule:
+    # Daily at 01:00 UTC (09:00 Asia/Shanghai)
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: 'Cut a new fork release even if upstream/main has no new commits'
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: 'Merge and verify without pushing main or creating a release tag'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync-release
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync upstream/main and verify
+    if: github.repository == 'v-hiker/MyPlayerGO'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CGO_ENABLED: "0"
+    outputs:
+      should_release: ${{ steps.result.outputs.should_release }}
+      tag: ${{ steps.result.outputs.tag }}
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Configure git and fetch upstream
+        id: fetch
+        shell: bash
+        env:
+          UPSTREAM_URL: https://github.com/WhiteBr1ck/MyPlayerGO.git
+          FORCE_RELEASE: ${{ inputs.force_release || 'false' }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream "$UPSTREAM_URL"
+          else
+            git remote add upstream "$UPSTREAM_URL"
+          fi
+          git fetch upstream main --no-tags
+          git fetch origin --tags --force
+
+          NEW_COMMITS="$(git rev-list --count HEAD..upstream/main)"
+          echo "Upstream new commits: ${NEW_COMMITS}"
+          printf 'new_commits=%s\n' "$NEW_COMMITS" >> "$GITHUB_OUTPUT"
+
+          if [ "$NEW_COMMITS" -eq 0 ] && [ "$FORCE_RELEASE" != "true" ]; then
+            echo "Already up to date with upstream/main; skipping release."
+            printf 'proceed=false\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'proceed=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute next fork version
+        id: version
+        if: steps.fetch.outputs.proceed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          UPSTREAM_VER="$(python scripts/fork_version.py read-version --ref upstream/main)"
+          CURRENT_VER="$(python scripts/fork_version.py read-version)"
+          NEXT_VER="$(python scripts/fork_version.py next-version --upstream "$UPSTREAM_VER" --current "$CURRENT_VER" --tags-cmd)"
+          NEXT_TAG="v${NEXT_VER}"
+          echo "Upstream version: ${UPSTREAM_VER}"
+          echo "Current fork version: ${CURRENT_VER}"
+          echo "Next fork release: ${NEXT_TAG}"
+          printf 'upstream_ver=%s\n' "$UPSTREAM_VER" >> "$GITHUB_OUTPUT"
+          printf 'next_ver=%s\n' "$NEXT_VER" >> "$GITHUB_OUTPUT"
+          printf 'next_tag=%s\n' "$NEXT_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Merge upstream/main
+        if: steps.fetch.outputs.proceed == 'true' && steps.fetch.outputs.new_commits != '0'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+          NEXT_VER: ${{ steps.version.outputs.next_ver }}
+          NEXT_TAG: ${{ steps.version.outputs.next_tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if git merge --no-commit --no-ff upstream/main; then
+            echo "Merged upstream/main cleanly without conflicts."
+          else
+            CONFLICTS="$(git diff --name-only --diff-filter=U)"
+            echo "Conflicting files:"
+            echo "$CONFLICTS"
+
+            ONLY_VERSION=true
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              if [ "$f" != "VERSION" ]; then
+                ONLY_VERSION=false
+                break
+              fi
+            done <<< "$CONFLICTS"
+
+            if [ "$ONLY_VERSION" = "true" ] && [ -n "$CONFLICTS" ]; then
+              echo "Only VERSION conflicted; auto-resolving with fork version ${NEXT_VER}."
+              python scripts/fork_version.py resolve-version-conflict --version "$NEXT_VER"
+            else
+              SHORTLOG="$(git log --oneline HEAD..upstream/main | head -n 30)"
+              git merge --abort || true
+              BODY="$(cat <<EOF
+          Automated merge from \`WhiteBr1ck/MyPlayerGO:main\` for target release \`${NEXT_TAG}\` hit merge conflicts.
+
+          ### Conflicting files
+          \`\`\`
+          ${CONFLICTS}
+          \`\`\`
+
+          ### Pending upstream commits
+          \`\`\`
+          ${SHORTLOG}
+          \`\`\`
+
+          Workflow run: ${RUN_URL}
+          EOF
+          )"
+              {
+                echo "## Upstream sync conflict (${NEXT_TAG})"
+                echo ""
+                echo "$BODY"
+              } >> "$GITHUB_STEP_SUMMARY"
+              if gh api "repos/${GITHUB_REPOSITORY}" --jq '.has_issues' 2>/dev/null | grep -qx true; then
+                gh label create upstream-sync --description "Automated upstream sync status" --color "d93f0b" >/dev/null 2>&1 || true
+                EXISTING="$(gh issue list --state open --label upstream-sync --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+                if [ -n "$EXISTING" ]; then
+                  gh issue comment "$EXISTING" --body "$BODY" || true
+                else
+                  gh issue create \
+                    --title "Upstream sync conflict (${NEXT_TAG})" \
+                    --label upstream-sync \
+                    --body "$BODY" || true
+                fi
+              else
+                echo "::warning::Repository Issues are disabled; conflict details written to workflow summary."
+              fi
+              echo "::error::Upstream merge hit non-VERSION conflicts."
+              exit 1
+            fi
+          fi
+
+      - name: Apply fork version and verify fork invariants
+        if: steps.fetch.outputs.proceed == 'true'
+        shell: bash
+        env:
+          NEXT_VER: ${{ steps.version.outputs.next_ver }}
+        run: |
+          set -euo pipefail
+          python scripts/fork_version.py apply-version --version "$NEXT_VER"
+          grep -q 'const Repo = "v-hiker/MyPlayerGO"' internal/buildinfo/buildinfo.go
+          grep -q 'buildinfo.UpstreamRepo' internal/extcat/extcat.go
+
+      - name: Run core verification checks
+        id: verify
+        if: steps.fetch.outputs.proceed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+          NEXT_TAG: ${{ steps.version.outputs.next_tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          STAGE="setup"
+          report_failure() {
+            local code=$?
+            local body
+            body="$(cat <<EOF
+          Automated upstream sync for \`${NEXT_TAG}\` failed during **${STAGE}** (exit code ${code}).
+
+          No changes were pushed to \`main\` and no release tag was published.
+          Workflow run: ${RUN_URL}
+          EOF
+          )"
+            {
+              echo "## Upstream sync verification failed (${NEXT_TAG})"
+              echo ""
+              echo "$body"
+            } >> "$GITHUB_STEP_SUMMARY"
+            if gh api "repos/${GITHUB_REPOSITORY}" --jq '.has_issues' 2>/dev/null | grep -qx true; then
+              gh label create upstream-sync --description "Automated upstream sync status" --color "d93f0b" >/dev/null 2>&1 || true
+              local existing
+              existing="$(gh issue list --state open --label upstream-sync --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+              if [ -n "$existing" ]; then
+                gh issue comment "$existing" --body "$body" || true
+              else
+                gh issue create \
+                  --title "Upstream sync verification failed (${NEXT_TAG})" \
+                  --label upstream-sync \
+                  --body "$body" || true
+              fi
+            else
+              echo "::warning::Repository Issues are disabled; failure details written to workflow summary."
+            fi
+            echo "::error::Verification failed at stage: ${STAGE}"
+            exit "$code"
+          }
+          trap report_failure ERR
+
+          STAGE="fork_version self-test"
+          python scripts/fork_version.py --self-test
+
+          STAGE="frontend build"
+          (cd frontend && npm ci && npm run build)
+
+          STAGE="go vet"
+          go vet ./...
+
+          STAGE="go test ./internal/..."
+          go test -count=1 ./internal/...
+
+          STAGE="go build"
+          go build -o myplayergo-sync-check.exe ./cmd/myplayergo
+          rm -f myplayergo-sync-check.exe
+
+      - name: Commit, push, and tag release
+        id: result
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+          PROCEED: ${{ steps.fetch.outputs.proceed }}
+          NEW_COMMITS: ${{ steps.fetch.outputs.new_commits }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          NEXT_TAG: ${{ steps.version.outputs.next_tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$PROCEED" != "true" ]; then
+            printf 'should_release=false\n' >> "$GITHUB_OUTPUT"
+            printf 'tag=\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run enabled; verification passed for ${NEXT_TAG} without pushing."
+            printf 'should_release=false\n' >> "$GITHUB_OUTPUT"
+            printf 'tag=%s\n' "$NEXT_TAG" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git add -A
+          if [ "$NEW_COMMITS" != "0" ]; then
+            MSG="chore(sync): merge upstream/main and prepare ${NEXT_TAG}"
+          else
+            MSG="chore(release): prepare ${NEXT_TAG}"
+          fi
+          git commit -m "$MSG"
+          git tag -a "$NEXT_TAG" -m "MyPlayerGO ${NEXT_TAG}"
+
+          if ! PUSH_ERR="$(git push origin main 2>&1)"; then
+            echo "$PUSH_ERR"
+            if echo "$PUSH_ERR" | grep -qiE "workflow|refusing to allow"; then
+              BODY="$(cat <<EOF
+          Upstream sync for \`${NEXT_TAG}\` merged and passed verification, but pushing to \`main\` was rejected because the commit modifies \`.github/workflows/\` and \`SYNC_PAT\` (with \`workflow\` scope) is not configured.
+
+          ### How to fix
+          - **Recommended**: Add a repository secret named \`SYNC_PAT\` (classic PAT with \`repo\` + \`workflow\` scopes, or fine-grained PAT with Contents + Workflows write access).
+          - **One-off manual merge**: Pull \`upstream/main\`, run \`python scripts/fork_version.py apply-version --version ${NEXT_TAG#v}\`, and push \`main\` + \`${NEXT_TAG}\` from your local machine.
+
+          Workflow run: ${RUN_URL}
+          EOF
+          )"
+              {
+                echo "## Upstream sync needs SYNC_PAT for workflow changes (${NEXT_TAG})"
+                echo ""
+                echo "$BODY"
+              } >> "$GITHUB_STEP_SUMMARY"
+              if gh api "repos/${GITHUB_REPOSITORY}" --jq '.has_issues' 2>/dev/null | grep -qx true; then
+                gh label create upstream-sync --description "Automated upstream sync status" --color "d93f0b" >/dev/null 2>&1 || true
+                EXISTING="$(gh issue list --state open --label upstream-sync --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+                if [ -n "$EXISTING" ]; then
+                  gh issue comment "$EXISTING" --body "$BODY" || true
+                else
+                  gh issue create \
+                    --title "Upstream sync needs SYNC_PAT for workflow changes (${NEXT_TAG})" \
+                    --label upstream-sync \
+                    --body "$BODY" || true
+                fi
+              else
+                echo "::warning::Repository Issues are disabled; workflow push failure written to workflow summary."
+              fi
+            fi
+            echo "::error::Failed pushing main; skipping tag push."
+            exit 1
+          fi
+
+          git push origin "$NEXT_TAG"
+
+          if gh api "repos/${GITHUB_REPOSITORY}" --jq '.has_issues' 2>/dev/null | grep -qx true; then
+            OPEN_ISSUES="$(gh issue list --state open --label upstream-sync --json number --jq '.[].number' 2>/dev/null || true)"
+            if [ -n "$OPEN_ISSUES" ]; then
+              while IFS= read -r num; do
+                [ -z "$num" ] && continue
+                gh issue close "$num" --comment "Resolved by automated sync release \`${NEXT_TAG}\` (${RUN_URL})." || true
+              done <<< "$OPEN_ISSUES"
+            fi
+          fi
+
+          printf 'should_release=true\n' >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\n' "$NEXT_TAG" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Build & publish release
+    needs: sync
+    if: needs.sync.outputs.should_release == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.sync.outputs.tag }}
+    secrets: inherit

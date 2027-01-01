@@ -11,8 +11,13 @@ import "strings"
 // A plain `go build` leaves "dev", which never updates itself.
 var Version = "dev"
 
-// Repo is the project's GitHub repository (owner/name).
-const Repo = "WhiteBr1ck/MyPlayerGO"
+// Repo is the project's GitHub repository (owner/name) used for app updates
+// and project links.
+const Repo = "v-hiker/MyPlayerGO"
+
+// UpstreamRepo is the upstream repository hosting the shared extension
+// catalogue ("extensions" release).
+const UpstreamRepo = "WhiteBr1ck/MyPlayerGO"
 
 // RepoURL is the project page.
 const RepoURL = "https://github.com/" + Repo

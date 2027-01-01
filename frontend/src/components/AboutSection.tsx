@@ -330,7 +330,7 @@ export const AboutSection: React.FC = () => {
           label={tr('settings.about.repoLabel')}
           control={
             <Button size="sm" variant="ghost" glyph="arrow-up-right" onClick={open(info?.repoUrl || REPO_URL)}>
-              github.com/WhiteBr1ck/MyPlayerGO
+              {(info?.repoUrl || REPO_URL).replace(/^https?:\/\//, '')}
             </Button>
           }
         />

@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   notify:
+    if: github.repository == 'WhiteBr1ck/MyPlayerGO'
     runs-on: ubuntu-latest
     steps:
       - name: Send Telegram release announcement

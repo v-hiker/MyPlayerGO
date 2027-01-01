@@ -179,7 +179,7 @@ func FeedURL() string {
 	return releaseURL + ManifestName
 }
 
-const releaseURL = "https://github.com/" + buildinfo.Repo + "/releases/download/" + Tag + "/"
+const releaseURL = "https://github.com/" + buildinfo.UpstreamRepo + "/releases/download/" + Tag + "/"
 
 // mirrors are public GitHub download mirrors, asked as
 // https://<mirror>/<the GitHub address>. Only for files whose SHA-256 is
