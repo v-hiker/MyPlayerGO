@@ -46,9 +46,9 @@ const (
 var settingScopes = map[string]Scope{
 	// Appearance and language: the person's.
 	"theme": ScopeAccount, "accent": ScopeAccount, "motion": ScopeAccount, "language": ScopeAccount,
-	"homeStyle": ScopeAccount, "homeWrap": ScopeAccount, "sidebarMain": ScopeAccount, "sidebarHide": ScopeAccount, "welcomeRecentOff": ScopeAccount, "speechLang": ScopeAccount, "speechTranslate": ScopeAccount, "hiddenTips": ScopeAccount, "windowFrameMode": ScopeAccount,
+	"homeStyle": ScopeAccount, "homeWrap": ScopeAccount, "sidebarMain": ScopeAccount, "sidebarHide": ScopeAccount, "welcomeRecentOff": ScopeAccount, "homeExcludeLibs": ScopeAccount, "speechLang": ScopeAccount, "speechTranslate": ScopeAccount, "hiddenTips": ScopeAccount, "windowFrameMode": ScopeAccount,
 	// How the window is drawn and what a slow GPU can afford: this PC's.
-	"windowMaterial": ScopeMachine, "blurOff": ScopeMachine, "playerGlass": ScopeMachine, "hoverPreview": ScopeMachine, "blurAdult": ScopeMachine, "holdSpeed": ScopeMachine, "calendarHide": ScopeMachine,
+	"windowMaterial": ScopeMachine, "blurOff": ScopeMachine, "playerGlass": ScopeMachine, "hoverPreview": ScopeMachine, "blurAdult": ScopeMachine, "holdSpeed": ScopeMachine, "quickSpeed": ScopeMachine, "calendarHide": ScopeMachine,
 	// The plugins are this PC's, and so are their themes.
 	"themePack": ScopeMachine, "themeAccentOff": ScopeMachine,
 	// Playback preferences.

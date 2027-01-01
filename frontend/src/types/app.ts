@@ -191,6 +191,8 @@ export interface HistoryEntry {
   isRealFile?: boolean;
   /** The Jellyfin/Emby item, for its artwork. */
   remoteId?: string;
+  /** The media server's top-level library (view) holding this item. */
+  libraryId?: string;
   /** When this round of watching it began, over all its sittings. */
   startedAt?: number;
 }
@@ -770,6 +772,8 @@ export interface MSQuery {
   start?: number;
   limit?: number;
   recursive?: boolean;
+  /** Applies the user's hidden-library list to home-level "more" lists. */
+  excludeHome?: boolean;
 }
 
 export interface MSPage {
@@ -1096,6 +1100,8 @@ export interface SoftwareSettings {
   sidebarHide?: SidebarEntry[];
   /** The welcome page without 最近播放. */
   welcomeRecentOff?: boolean;
+  /** Libraries hidden from home pages and playback history. */
+  homeExcludeLibs?: string[];
   /** A film's preview on its card under the pointer. */
   hoverPreview?: '' | 'local' | 'all';
   /** Frames over the progress bar: 'auto' = local files only. */
@@ -1122,6 +1128,8 @@ export interface SoftwareSettings {
   seekBackSec: number;
   /** The speed while a seek key is held; 0 or none: 2.5, -1: off. */
   holdSpeed?: number;
+  /** The toggle speed of the quick-speed shortcut; 0 or none: 3. */
+  quickSpeed?: number;
   /** Jumps land on keyframes: instant, a little less exact. */
   keyframeSeek: boolean;
   /** Closing the library window keeps the app in the notification area. */

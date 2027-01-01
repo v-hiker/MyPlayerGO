@@ -16,7 +16,7 @@ const Badge: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 
 /** A watched mark, or how many episodes are left. */
 const Corner: React.FC<{ item: MSItem }> = ({ item }) => {
-  if (item.type === 'Series' || item.type === 'Season' || item.type === 'BoxSet') {
+  if (item.type === 'Series' || item.type === 'Season' || item.type === 'BoxSet' || item.type === 'Folder') {
     if (item.played) return <span className="ms-corner ms-corner-done"><Glyph name="check" size={11} strokeWidth={3} /></span>;
     if ((item.unplayedCount ?? 0) > 0) return <span className="ms-corner">{item.unplayedCount! > 99 ? '99+' : item.unplayedCount}</span>;
     return null;
@@ -56,16 +56,32 @@ const Progress: React.FC<{ item: MSItem; inset?: string }> = ({ item, inset = 'i
 export const MSPosterCard: React.FC<{ item: MSItem; index?: number; subtitle?: string }> = ({ item: raw, index = 0, subtitle }) => {
   const { item, open, play, onContextMenu, toggleFav } = useCard(raw);
   const tr = useT();
+  const isFolder = item.type === 'Folder';
   return (
-    <div className="media-card anim-item group" style={{ '--i': Math.min(index, 12) } as React.CSSProperties} onContextMenu={onContextMenu}>
+    <div className="media-card anim-item group" data-folder={isFolder ? 'true' : undefined} style={{ '--i': Math.min(index, 12) } as React.CSSProperties} onContextMenu={onContextMenu}>
       <div role="button" tabIndex={0} aria-label={tr('detail.viewDetailAria', { title: item.name })} onClick={open} onKeyDown={(e) => e.key === 'Enter' && open()} className="media-frame relative aspect-[2/3] w-full overflow-hidden">
         {item.posterUrl ? (
           <img src={item.posterUrl} alt="" draggable={false} loading="lazy" decoding="async" className="media-art h-full w-full object-cover" />
+        ) : isFolder ? (
+          <div className="poster-art media-art relative flex h-full w-full flex-col items-center justify-center overflow-hidden" aria-hidden="true">
+            <span className="poster-mark">
+              <Icon name="folder" size={34} still />
+            </span>
+          </div>
         ) : (
           <PosterArt media={msArt(item)} className="media-art" />
         )}
         <HoverClip item={item.media} />
         <div className="media-scrim pointer-events-none absolute inset-0" />
+        {isFolder && item.posterUrl && (
+          <span
+            className="pointer-events-none absolute bottom-2 left-2 flex h-6 w-6 items-center justify-center rounded-full"
+            style={{ background: 'rgba(12, 13, 16, 0.62)', backdropFilter: 'blur(10px)', boxShadow: 'inset 0 0 0 0.5px rgba(255, 255, 255, 0.2)' }}
+            aria-hidden="true"
+          >
+            <Icon name="folder" size={12} color="#fff" still />
+          </span>
+        )}
         {item.media ? (
           <div className="dl-corners">
             <DownloadMark k={msKey(item)} />

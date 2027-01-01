@@ -8,6 +8,7 @@ import { Glyph, Icon } from '../components/icons/Icon';
 import { driveKind } from '../lib/drives';
 import { PROTOCOLS, isMediaServerProtocol, protocolMeta, serverType } from '../lib/servers';
 import { ServerLogo, ServerLogoTile } from '../components/ServerLogo';
+import { isExcludedServer } from '../lib/homeScope';
 import type { MountServer } from '../types/app';
 import { desktopBridge, type MSCounts } from '../lib/bridge';
 import { useLocale, useT } from '../i18n';
@@ -83,7 +84,8 @@ const ServerCard: React.FC<{ server: MountServer; index: number; onEdit: () => v
   const hide = priv ? { 'data-sensitive': '', 'data-no-autotip': '' } : {};
   const tr = useT();
   const counts = useMSCounts(server);
-  const { setNav, refreshServer, toggleServerPin, deleteServer, openSpeedTest } = useApp();
+  const { setNav, refreshServer, toggleServerPin, deleteServer, openSpeedTest, settings } = useApp();
+  const excludedFromHome = isExcludedServer(settings.homeExcludeLibs, server.id);
   const menu = useContextMenu();
   const menus = useItemMenus();
   const meta = protocolMeta(serverType(server));
@@ -122,6 +124,11 @@ const ServerCard: React.FC<{ server: MountServer; index: number; onEdit: () => v
             {server.pinned && (
               <span style={{ color: 'var(--ink-3)' }} data-tip={tr('servers.pinnedTip')} className="pointer-events-auto">
                 <Icon name="pin" size={13} still />
+              </span>
+            )}
+            {excludedFromHome && (
+              <span style={{ color: 'var(--ink-3)' }} data-tip={tr('servers.excludedFromHomeTip')} className="pointer-events-auto">
+                <Icon name="eye-off" size={13} still />
               </span>
             )}
           </div>

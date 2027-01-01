@@ -35,3 +35,11 @@ func TestHoldSpeed(t *testing.T) {
 		}
 	}
 }
+
+func TestQuickSpeed(t *testing.T) {
+	for v, want := range map[float64]float64{0: 3, -1: 3, 1: 3, 1.5: 1.5, 3: 3, 4: 4, 9: 3} {
+		if got := quickSpeed(v); got != want {
+			t.Errorf("%v: %v", v, got)
+		}
+	}
+}

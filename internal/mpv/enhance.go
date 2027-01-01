@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -276,11 +277,140 @@ func (c *Controller) anime4kPaths(e Enhance) []string {
 	if !filesPresent(dir, names) {
 		return nil
 	}
+	if bundled, ok := anime4kBundlePath(dir, e.Anime4K, e.Anime4KHQ, names); ok {
+		return []string{bundled}
+	}
 	out := make([]string, len(names))
 	for i, n := range names {
 		out[i] = filepath.Join(dir, n)
 	}
 	return out
+}
+
+const anime4kBundleHeader = "// MyPlayerGO Anime4K bundle v1\n"
+
+var (
+	anime4kConv2dRe      = regexp.MustCompile(`\bconv2d_`)
+	anime4kClampReturnRe = regexp.MustCompile(`return\s+HOOKED_tex\(HOOKED_pos\)\s*-\s*\(current_luma\s*-\s*new_luma\)\s*;`)
+	anime4kBundleMu      sync.Mutex
+	anime4kBundleCache   = map[string]string{}
+)
+
+// splitClampHighlights separates Anime4K_Clamp_Highlights.glsl into its
+// MAIN-hooked STATSMAX passes and its final clamping pass, rewriting the
+// clamping pass from PREKERNEL to MAIN so it runs in the same RGB color space
+// as STATSMAX (before libplacebo's linear-downscaling conversion).
+func splitClampHighlights(src string) (stats, clamp string, ok bool) {
+	src = strings.ReplaceAll(src, "\r\n", "\n")
+	src = strings.ReplaceAll(src, "\r", "\n")
+	preIdx := strings.Index(src, "//!HOOK PREKERNEL")
+	if preIdx < 0 {
+		return "", "", false
+	}
+	head := src[:preIdx]
+	splitIdx := -1
+	if idx := strings.LastIndex(head, "\n//!DESC"); idx >= 0 {
+		splitIdx = idx + 1
+	} else if strings.HasPrefix(head, "//!DESC") {
+		splitIdx = 0
+	} else if idx := strings.LastIndex(head, "\n//!HOOK"); idx >= 0 {
+		splitIdx = idx + 1
+	} else {
+		return "", "", false
+	}
+	stats = strings.TrimRight(src[:splitIdx], "\n")
+	clamp = strings.Replace(src[splitIdx:], "//!HOOK PREKERNEL", "//!HOOK MAIN", 1)
+	clamp = anime4kClampReturnRe.ReplaceAllString(clamp, "vec4 col = HOOKED_tex(HOOKED_pos);\n\treturn vec4(max(col.rgb - (current_luma - new_luma), vec3(0.0)), col.a);")
+	if !strings.Contains(stats, "//!SAVE STATSMAX") || !strings.Contains(clamp, "//!BIND STATSMAX") {
+		return "", "", false
+	}
+	return stats, clamp, true
+}
+
+// anime4kBundlePath combines an Anime4K shader chain into a single cached
+// .glsl file inside dir so STATSMAX remains visible to the final MAIN-hooked
+// clamping pass and per-stage conv2d_ temporaries cannot collide.
+func anime4kBundlePath(dir, mode string, hq bool, names []string) (string, bool) {
+	if len(names) < 2 || names[0] != "Anime4K_Clamp_Highlights.glsl" {
+		return "", false
+	}
+	var sig strings.Builder
+	var maxMod time.Time
+	for _, n := range names {
+		fi, err := os.Stat(filepath.Join(dir, n))
+		if err != nil {
+			return "", false
+		}
+		if fi.ModTime().After(maxMod) {
+			maxMod = fi.ModTime()
+		}
+		fmt.Fprintf(&sig, "%s|%d|%d;", n, fi.Size(), fi.ModTime().UnixNano())
+	}
+	srcSig := sig.String()
+	tier := "fast"
+	if hq {
+		tier = "hq"
+	}
+	bundlePath := filepath.Join(dir, fmt.Sprintf(".chain-%s-%s.glsl", mode, tier))
+
+	anime4kBundleMu.Lock()
+	defer anime4kBundleMu.Unlock()
+
+	if anime4kBundleCache[bundlePath] == srcSig {
+		if fi, err := os.Stat(bundlePath); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			return bundlePath, true
+		}
+	}
+	if fi, err := os.Stat(bundlePath); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 && !fi.ModTime().Before(maxMod) {
+		if f, err := os.Open(bundlePath); err == nil {
+			buf := make([]byte, len(anime4kBundleHeader))
+			n, _ := f.Read(buf)
+			_ = f.Close()
+			if n == len(anime4kBundleHeader) && string(buf) == anime4kBundleHeader {
+				anime4kBundleCache[bundlePath] = srcSig
+				return bundlePath, true
+			}
+		}
+	}
+
+	clampRaw, err := os.ReadFile(filepath.Join(dir, names[0]))
+	if err != nil {
+		return "", false
+	}
+	stats, clamp, ok := splitClampHighlights(string(clampRaw))
+	if !ok {
+		return "", false
+	}
+
+	var b strings.Builder
+	b.WriteString(anime4kBundleHeader)
+	b.WriteString(stats)
+	b.WriteString("\n\n")
+	for i := 1; i < len(names); i++ {
+		raw, err := os.ReadFile(filepath.Join(dir, names[i]))
+		if err != nil {
+			return "", false
+		}
+		src := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		src = strings.ReplaceAll(src, "\r", "\n")
+		src = anime4kConv2dRe.ReplaceAllString(src, fmt.Sprintf("s%d_conv2d_", i))
+		b.WriteString(strings.TrimRight(src, "\n"))
+		b.WriteString("\n\n")
+	}
+	b.WriteString(strings.TrimRight(clamp, "\n"))
+	b.WriteString("\n")
+
+	tmpPath := bundlePath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(b.String()), 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", false
+	}
+	if err := os.Rename(tmpPath, bundlePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", false
+	}
+	anime4kBundleCache[bundlePath] = srcSig
+	return bundlePath, true
 }
 
 // isAnime4KPath tells the Anime4K entries of a glsl-shaders list: those in

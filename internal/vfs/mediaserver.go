@@ -58,6 +58,8 @@ type MSItem struct {
 	Media        *MediaItem `json:"media,omitempty"`
 	// Missing: the server knows of it but has no file.
 	Missing bool `json:"-"`
+	// LastPlayed (ms) sorts scoped home rows merged across libraries.
+	LastPlayed int64 `json:"-"`
 }
 
 // MSUser is the signed-in user of a media server.
@@ -124,6 +126,8 @@ type MSQuery struct {
 	Start     int      `json:"start"`
 	Limit     int      `json:"limit"`
 	Recursive bool     `json:"recursive"`
+	// ExcludeHome applies the user's hidden-library list when listing home rows.
+	ExcludeHome bool `json:"excludeHome,omitempty"`
 }
 
 // MSPage is a page of items.
@@ -176,6 +180,9 @@ func msConvert(srv store.MountServer, gw string, s mbSession, r msRaw) MSItem {
 	}
 	if t, err := time.Parse(time.RFC3339Nano, it.DateCreated); err == nil {
 		m.DateCreated = t.UnixMilli()
+	}
+	if t, err := time.Parse(time.RFC3339Nano, it.UserData.LastPlayedDate); err == nil {
+		m.LastPlayed = t.UnixMilli()
 	}
 	if it.Type == "Episode" {
 		m.EpisodeLabel = episodeLabel(it.ParentIndex, it.IndexNumber, it.Path, it.Name)
@@ -369,15 +376,281 @@ func msLatest(srv store.MountServer, gw string, s mbSession, id string) []MSItem
 	return items
 }
 
+var (
+	msItemLibCache sync.Map // "<serverId>|<itemId>" -> library view ID
+	msViewsCache   sync.Map // "<serverId>" -> []MSItem
+)
+
+func isHomeViewType(ct string) bool {
+	switch ct {
+	case "movies", "tvshows", "homevideos", "musicvideos", "mixed", "":
+		return true
+	}
+	return false
+}
+
+func isNextUpViewType(ct string) bool {
+	switch ct {
+	case "tvshows", "mixed", "":
+		return true
+	}
+	return false
+}
+
+func cachedMSViews(srv store.MountServer, gw string, s mbSession) ([]MSItem, error) {
+	if v, ok := msViewsCache.Load(srv.ID); ok {
+		if views, ok := v.([]MSItem); ok && len(views) > 0 {
+			return views, nil
+		}
+	}
+	views, _, err := msList(srv, gw, s, fmt.Sprintf("%s/Users/%s/Views", mbBase(srv), s.userID))
+	if err != nil {
+		return nil, err
+	}
+	msViewsCache.Store(srv.ID, views)
+	return views, nil
+}
+
+func includedViews(views []MSItem, exclude map[string]bool) []MSItem {
+	out := make([]MSItem, 0, len(views))
+	for _, v := range views {
+		if isHomeViewType(v.CollectionType) && !exclude[v.ID] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func mergeDedup(lists [][]MSItem, sortPlayed bool, limit int) []MSItem {
+	seen := make(map[string]struct{})
+	out := make([]MSItem, 0)
+	for _, list := range lists {
+		for _, it := range list {
+			if _, ok := seen[it.ID]; ok {
+				continue
+			}
+			seen[it.ID] = struct{}{}
+			out = append(out, it)
+		}
+	}
+	if sortPlayed {
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].LastPlayed > out[j].LastPlayed
+		})
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return nonNil(out)
+}
+
+func msFeaturedForViews(srv store.MountServer, gw string, s mbSession, common url.Values, views []MSItem) []MSItem {
+	if len(views) == 0 {
+		return []MSItem{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), featuredWait)
+	defer cancel()
+	lists := make([][]MSItem, len(views))
+	eachAtOnce(len(views), func(i int) {
+		q := cloneValues(common)
+		q.Set("ParentId", views[i].ID)
+		q.Set("IncludeItemTypes", "Movie,Series")
+		q.Set("Recursive", "true")
+		q.Set("SortBy", "Random")
+		q.Set("Limit", "12")
+		items, _, _ := msListCtx(ctx, srv, gw, s, fmt.Sprintf("%s/Users/%s/Items?%s", mbBase(srv), s.userID, q.Encode()))
+		kept := make([]MSItem, 0, len(items))
+		for _, it := range items {
+			if it.BackdropURL != "" {
+				kept = append(kept, it)
+			}
+		}
+		lists[i] = kept
+	})
+	seen := make(map[string]struct{})
+	out := make([]MSItem, 0, featuredCount)
+	for round := 0; len(out) < featuredCount; round++ {
+		added := false
+		for _, l := range lists {
+			if round >= len(l) {
+				continue
+			}
+			it := l[round]
+			if _, ok := seen[it.ID]; ok {
+				continue
+			}
+			seen[it.ID] = struct{}{}
+			out = append(out, it)
+			added = true
+			if len(out) >= featuredCount {
+				break
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	return nonNil(out)
+}
+
+func msResumeForViews(srv store.MountServer, gw string, s mbSession, views []MSItem, limit int) []MSItem {
+	if len(views) == 0 {
+		return []MSItem{}
+	}
+	lists := make([][]MSItem, len(views))
+	eachAtOnce(len(views), func(i int) {
+		q := msCommon()
+		q.Set("ParentId", views[i].ID)
+		q.Set("Limit", strconv.Itoa(limit))
+		q.Set("MediaTypes", "Video")
+		q.Set("Recursive", "true")
+		items, _, _ := msList(srv, gw, s, fmt.Sprintf("%s/Users/%s/Items/Resume?%s", mbBase(srv), s.userID, q.Encode()))
+		lists[i] = items
+	})
+	return mergeDedup(lists, true, limit)
+}
+
+func msNextUpForViews(srv store.MountServer, gw string, s mbSession, views []MSItem, limit int) []MSItem {
+	tvViews := make([]MSItem, 0, len(views))
+	for _, v := range views {
+		if isNextUpViewType(v.CollectionType) {
+			tvViews = append(tvViews, v)
+		}
+	}
+	if len(tvViews) == 0 {
+		return []MSItem{}
+	}
+	lists := make([][]MSItem, len(tvViews))
+	eachAtOnce(len(tvViews), func(i int) {
+		q := msCommon()
+		q.Set("UserId", s.userID)
+		q.Set("ParentId", tvViews[i].ID)
+		q.Set("Limit", strconv.Itoa(limit))
+		items, _, _ := msList(srv, gw, s, fmt.Sprintf("%s/Shows/NextUp?%s", mbBase(srv), q.Encode()))
+		lists[i] = items
+	})
+	return mergeDedup(lists, false, limit)
+}
+
+func msFavoritesForViews(srv store.MountServer, gw string, s mbSession, views []MSItem, limit int) []MSItem {
+	if len(views) == 0 {
+		return []MSItem{}
+	}
+	lists := make([][]MSItem, len(views))
+	eachAtOnce(len(views), func(i int) {
+		q := msCommon()
+		q.Set("ParentId", views[i].ID)
+		q.Set("Filters", "IsFavorite")
+		q.Set("Recursive", "true")
+		q.Set("IncludeItemTypes", "Movie,Series,Episode")
+		q.Set("SortBy", "DatePlayed,SortName")
+		q.Set("SortOrder", "Descending")
+		q.Set("Limit", strconv.Itoa(limit))
+		items, _, _ := msList(srv, gw, s, fmt.Sprintf("%s/Users/%s/Items?%s", mbBase(srv), s.userID, q.Encode()))
+		if srv.Protocol == "Emby" {
+			items, _ = onlyFavorites(items, 0)
+		}
+		lists[i] = items
+	})
+	return mergeDedup(lists, true, limit)
+}
+
+func paginateItems(items []MSItem, start, limit int) MSPage {
+	total := len(items)
+	if start < 0 {
+		start = 0
+	}
+	if start >= total {
+		return MSPage{Items: []MSItem{}, Total: total}
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	return MSPage{Items: nonNil(items[start:end]), Total: total}
+}
+
+func filterHomeShelves(h MSHome, exclude map[string]bool) MSHome {
+	if len(exclude) == 0 {
+		return h
+	}
+	latest := make([]MSShelf, 0, len(h.Latest))
+	for _, sh := range h.Latest {
+		if !exclude[sh.View.ID] {
+			latest = append(latest, sh)
+		}
+	}
+	pending := make([]string, 0, len(h.Pending))
+	for _, id := range h.Pending {
+		if !exclude[id] {
+			pending = append(pending, id)
+		}
+	}
+	h.Latest = latest
+	h.Pending = pending
+	return h
+}
+
+// MediaServerViews returns only a media server's library list (without home rows or counts).
+func MediaServerViews(srv store.MountServer, gw string) ([]MSItem, error) {
+	if v, ok := msViewsCache.Load(srv.ID); ok {
+		if views, ok := v.([]MSItem); ok && len(views) > 0 {
+			return views, nil
+		}
+	}
+	if srv.Protocol == "Plex" {
+		secs, err := plexSectionList(srv)
+		if err != nil {
+			return nil, err
+		}
+		views := make([]MSItem, 0, len(secs))
+		for _, d := range secs {
+			views = append(views, plexSection(srv, gw, d))
+		}
+		msViewsCache.Store(srv.ID, views)
+		return views, nil
+	}
+	if srv.Protocol == Feiniu {
+		libs, err := fnLibraryList(srv)
+		if err != nil {
+			return nil, err
+		}
+		views := make([]MSItem, 0, len(libs))
+		for _, l := range libs {
+			views = append(views, fnView(srv, gw, l))
+		}
+		msViewsCache.Store(srv.ID, views)
+		return views, nil
+	}
+	var out []MSItem
+	err := mbCall(srv, func(s mbSession) error {
+		views, err := cachedMSViews(srv, gw, s)
+		if err != nil {
+			return err
+		}
+		out = views
+		return nil
+	})
+	return nonNil(out), err
+}
+
 // MediaServerHome gathers the first part of a media server's home page: its
 // libraries, the rows at the top and the newest items of the first libraries.
 // The rest (Pending, NeedCounts) is asked for once the page shows.
 func MediaServerHome(srv store.MountServer, gw string) (MSHome, error) {
+	return MediaServerHomeFiltered(srv, gw, nil)
+}
+
+// MediaServerHomeFiltered gathers a media server's home page while keeping
+// home.Views intact and excluding excludeViews from all home content rows.
+func MediaServerHomeFiltered(srv store.MountServer, gw string, excludeViews map[string]bool) (MSHome, error) {
 	if srv.Protocol == "Plex" {
-		return plexHome(srv, gw)
+		h, err := plexHome(srv, gw)
+		return filterHomeShelves(h, excludeViews), err
 	}
 	if srv.Protocol == Feiniu {
-		return fnHome(srv, gw)
+		h, err := fnHome(srv, gw)
+		return filterHomeShelves(h, excludeViews), err
 	}
 	home := MSHome{ServerID: srv.ID, ServerName: srv.Name, Product: srv.Protocol}
 	err := mbCall(srv, func(s mbSession) error {
@@ -386,17 +659,16 @@ func MediaServerHome(srv store.MountServer, gw string) (MSHome, error) {
 		if err != nil {
 			return err
 		}
+		msViewsCache.Store(srv.ID, views)
 		home.Views, home.Pending, home.Latest = views, nil, nil
 		home.NeedCounts = len(views) > 0
+		included := includedViews(views, excludeViews)
 		var first []MSItem
-		for _, v := range views {
-			switch v.CollectionType {
-			case "movies", "tvshows", "homevideos", "musicvideos", "mixed", "":
-				if len(first) < homeShelves {
-					first = append(first, v)
-				} else {
-					home.Pending = append(home.Pending, v.ID)
-				}
+		for _, v := range included {
+			if len(first) < homeShelves {
+				first = append(first, v)
+			} else {
+				home.Pending = append(home.Pending, v.ID)
 			}
 		}
 
@@ -410,22 +682,29 @@ func MediaServerHome(srv store.MountServer, gw string) (MSHome, error) {
 			}()
 		}
 		run(func() { home.User = msUser(srv, gw, s) })
-		run(func() { home.Resume, _ = msResume(srv, gw, s) })
-		run(func() { home.NextUp, _ = msNextUp(srv, gw, s) })
-		run(func() { home.Featured = msFeatured(srv, gw, s, msCommon()) })
-		run(func() {
-			q := msCommon()
-			q.Set("Filters", "IsFavorite")
-			q.Set("Recursive", "true")
-			q.Set("IncludeItemTypes", "Movie,Series,Episode")
-			q.Set("SortBy", "DatePlayed,SortName")
-			q.Set("SortOrder", "Descending")
-			q.Set("Limit", "24")
-			home.Favorites, _, _ = msList(srv, gw, s, fmt.Sprintf("%s/Users/%s/Items?%s", base, s.userID, q.Encode()))
-			if srv.Protocol == "Emby" {
-				home.Favorites, _ = onlyFavorites(home.Favorites, 0)
-			}
-		})
+		if len(excludeViews) == 0 {
+			run(func() { home.Resume, _ = msResume(srv, gw, s) })
+			run(func() { home.NextUp, _ = msNextUp(srv, gw, s) })
+			run(func() { home.Featured = msFeatured(srv, gw, s, msCommon()) })
+			run(func() {
+				q := msCommon()
+				q.Set("Filters", "IsFavorite")
+				q.Set("Recursive", "true")
+				q.Set("IncludeItemTypes", "Movie,Series,Episode")
+				q.Set("SortBy", "DatePlayed,SortName")
+				q.Set("SortOrder", "Descending")
+				q.Set("Limit", "24")
+				home.Favorites, _, _ = msList(srv, gw, s, fmt.Sprintf("%s/Users/%s/Items?%s", base, s.userID, q.Encode()))
+				if srv.Protocol == "Emby" {
+					home.Favorites, _ = onlyFavorites(home.Favorites, 0)
+				}
+			})
+		} else if len(included) > 0 {
+			run(func() { home.Resume = msResumeForViews(srv, gw, s, included, 24) })
+			run(func() { home.NextUp = msNextUpForViews(srv, gw, s, included, 24) })
+			run(func() { home.Featured = msFeaturedForViews(srv, gw, s, msCommon(), included) })
+			run(func() { home.Favorites = msFavoritesForViews(srv, gw, s, included, 24) })
+		}
 		shelves := make([]MSShelf, len(first))
 		for i, v := range first {
 			run(func() { shelves[i] = MSShelf{View: v, Items: msLatest(srv, gw, s, v.ID)} })
@@ -455,6 +734,12 @@ func MediaServerHome(srv store.MountServer, gw string) (MSHome, error) {
 // MediaServerContinue is the two rows of the home page that change when
 // something was played.
 func MediaServerContinue(srv store.MountServer, gw string) (MSContinue, error) {
+	return MediaServerContinueFiltered(srv, gw, nil)
+}
+
+// MediaServerContinueFiltered returns Resume and NextUp rows scoped away from
+// excludeViews on Emby/Jellyfin servers.
+func MediaServerContinueFiltered(srv store.MountServer, gw string, excludeViews map[string]bool) (MSContinue, error) {
 	if srv.Protocol == "Plex" {
 		resume, next := plexContinue(srv, gw, plexFavSet(srv))
 		return MSContinue{Resume: nonNil(resume), NextUp: nonNil(next)}, nil
@@ -465,6 +750,23 @@ func MediaServerContinue(srv store.MountServer, gw string) (MSContinue, error) {
 	}
 	var out MSContinue
 	err := mbCall(srv, func(s mbSession) error {
+		if len(excludeViews) > 0 {
+			views, err := cachedMSViews(srv, gw, s)
+			if err != nil {
+				return err
+			}
+			included := includedViews(views, excludeViews)
+			if len(included) == 0 {
+				out.Resume, out.NextUp = []MSItem{}, []MSItem{}
+				return nil
+			}
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() { defer wg.Done(); out.Resume = msResumeForViews(srv, gw, s, included, 24) }()
+			go func() { defer wg.Done(); out.NextUp = msNextUpForViews(srv, gw, s, included, 24) }()
+			wg.Wait()
+			return nil
+		}
 		var e1, e2 error
 		var wg sync.WaitGroup
 		wg.Add(2)
@@ -476,7 +778,99 @@ func MediaServerContinue(srv store.MountServer, gw string) (MSContinue, error) {
 		}
 		return e2
 	})
+	out.Resume = nonNil(out.Resume)
+	out.NextUp = nonNil(out.NextUp)
 	return out, err
+}
+
+// MediaServerItemsFiltered runs a query, optionally excluding hidden home libraries
+// for home-level "more" lists (Continue Watching / Favorites).
+func MediaServerItemsFiltered(srv store.MountServer, gw string, mq MSQuery, excludeViews map[string]bool) (MSPage, error) {
+	if !mq.ExcludeHome || len(excludeViews) == 0 || mq.ParentID != "" || srv.Protocol == "Plex" || srv.Protocol == Feiniu {
+		return MediaServerItems(srv, gw, mq)
+	}
+	isResume := mq.isResumePage()
+	isFav := slices.Contains(mq.Filters, "favorite")
+	if !isResume && !isFav {
+		return MediaServerItems(srv, gw, mq)
+	}
+	limit := mq.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 120
+	}
+	var page MSPage
+	err := mbCall(srv, func(s mbSession) error {
+		views, err := cachedMSViews(srv, gw, s)
+		if err != nil {
+			return err
+		}
+		included := includedViews(views, excludeViews)
+		if len(included) == 0 {
+			page = MSPage{Items: []MSItem{}, Total: 0}
+			return nil
+		}
+		if isResume {
+			page = paginateItems(msResumeForViews(srv, gw, s, included, 200), mq.Start, limit)
+			return nil
+		}
+		page = paginateItems(msFavoritesForViews(srv, gw, s, included, 300), mq.Start, limit)
+		return nil
+	})
+	page.Items = nonNil(page.Items)
+	return page, err
+}
+
+// MediaServerItemLibrary resolves the top-level library (view) ID holding an
+// Emby/Jellyfin item via /Items/{id}/Ancestors and caches the result.
+func MediaServerItemLibrary(srv store.MountServer, itemID string) (string, error) {
+	if itemID == "" || srv.Protocol == "Plex" || srv.Protocol == Feiniu {
+		return "", nil
+	}
+	cacheKey := srv.ID + "|" + itemID
+	if v, ok := msItemLibCache.Load(cacheKey); ok {
+		if id, ok := v.(string); ok {
+			return id, nil
+		}
+	}
+	var libID string
+	err := mbCall(srv, func(s mbSession) error {
+		var ancestors []struct {
+			ID   string `json:"Id"`
+			Type string `json:"Type"`
+		}
+		q := url.Values{}
+		q.Set("UserId", s.userID)
+		if err := mbGetJSON(srv, s, fmt.Sprintf("%s/Items/%s/Ancestors?%s", mbBase(srv), url.PathEscape(itemID), q.Encode()), &ancestors); err != nil {
+			return err
+		}
+		for _, a := range ancestors {
+			if a.Type == "CollectionFolder" || a.Type == "UserView" {
+				libID = a.ID
+				return nil
+			}
+		}
+		if len(ancestors) > 0 {
+			views, err := cachedMSViews(srv, "", s)
+			if err == nil {
+				viewSet := make(map[string]struct{}, len(views))
+				for _, v := range views {
+					viewSet[v.ID] = struct{}{}
+				}
+				for _, a := range ancestors {
+					if _, ok := viewSet[a.ID]; ok {
+						libID = a.ID
+						return nil
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	msItemLibCache.Store(cacheKey, libID)
+	return libID, nil
 }
 
 // MediaServerLatest is the newest items of the libraries ids, in their order.
@@ -606,6 +1000,9 @@ func MediaServerItems(srv store.MountServer, gw string, mq MSQuery) (MSPage, err
 		sortBy := msSort[mq.SortBy]
 		if sortBy == "" {
 			sortBy = "SortName"
+		}
+		if !mq.Recursive && sortBy != "Random" && mq.SortOrder != "desc" {
+			sortBy = "IsFolder," + sortBy
 		}
 		q.Set("SortBy", sortBy)
 		if mq.SortOrder == "desc" {

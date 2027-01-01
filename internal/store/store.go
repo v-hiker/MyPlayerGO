@@ -238,6 +238,8 @@ type HistoryEntry struct {
 	IsRealFile  bool    `json:"isRealFile"`
 	// RemoteID is the Jellyfin/Emby item, for its artwork.
 	RemoteID string `json:"remoteId,omitempty"`
+	// LibraryID is the media server's top-level library (view) holding this item.
+	LibraryID string `json:"libraryId,omitempty"`
 	// StartedAt is when this round of watching it began, over all its
 	// sittings (service/tickets.go); this PC's, not synced.
 	StartedAt int64 `json:"startedAt,omitempty"`
@@ -370,6 +372,10 @@ type SoftwareSettings struct {
 	SidebarMain      []string `json:"sidebarMain,omitempty"`
 	SidebarHide      []string `json:"sidebarHide,omitempty"`
 	WelcomeRecentOff bool     `json:"welcomeRecentOff,omitempty"`
+	// HomeExcludeLibs hides selected servers or libraries from the home pages
+	// and history (whole servers as "srv:<serverId>", media-server views as
+	// "ms:<serverId>:<viewId>", local ones as "<serverId>|<libraryPathOrShortcutId>").
+	HomeExcludeLibs []string `json:"homeExcludeLibs,omitempty"`
 	// 实时生成字幕: SpeechLang is what is spoken ("" to find out),
 	// SpeechTranslate has the lines translated as 字幕翻译 is set.
 	SpeechLang      string `json:"speechLang,omitempty"`
@@ -401,6 +407,8 @@ type SoftwareSettings struct {
 	// HoldSpeed is the speed while a seek key is held down (0: 2.5, the
 	// default; -1: off, the key repeats).
 	HoldSpeed float64 `json:"holdSpeed,omitempty"`
+	// QuickSpeed is the toggle speed of the quick-speed shortcut (0: 3).
+	QuickSpeed float64 `json:"quickSpeed,omitempty"`
 	// CalendarHide are the regions 日历 leaves out (jp, cn, west, other).
 	CalendarHide []string `json:"calendarHide,omitempty"`
 	// ScrapeEnabled matches films on the user's shares with TMDB (needs
@@ -1578,6 +1586,9 @@ func (m *Manager) UpsertHistory(entry HistoryEntry) []HistoryEntry {
 	out = append(out, entry)
 	for _, h := range m.state.History {
 		if StripMediaToken(h.Path) == entry.Path {
+			if out[0].LibraryID == "" && h.LibraryID != "" {
+				out[0].LibraryID = h.LibraryID
+			}
 			continue
 		}
 		out = append(out, h)

@@ -959,6 +959,27 @@ func (a *AppAPI) recordHistory(req mpv.PlayRequest, pos, dur float64, broadcast 
 	if req.ReportItemID != "" {
 		if srv, ok := a.serverByID(req.ServerID); ok {
 			a.reportPosition(srv, req.ReportItemID, pos, broadcast)
+			if (srv.Protocol == "Emby" || srv.Protocol == "Jellyfin") && len(hist) > 0 && hist[0].LibraryID == "" {
+				entryPath := store.StripMediaToken(req.Path)
+				go func(s store.MountServer, itemID, p string, send bool) {
+					libID, err := vfs.MediaServerItemLibrary(s, itemID)
+					if err != nil || libID == "" {
+						return
+					}
+					changed := false
+					_ = a.store.Update(func(st *store.State) {
+						for i := range st.History {
+							if store.StripMediaToken(st.History[i].Path) == p && st.History[i].LibraryID == "" {
+								st.History[i].LibraryID = libID
+								changed = true
+							}
+						}
+					})
+					if changed && send {
+						broadcastHistory(a, a.store.Snapshot().History)
+					}
+				}(srv, req.ReportItemID, entryPath, broadcast)
+			}
 		}
 	}
 }
@@ -1318,6 +1339,8 @@ type PlayerPrefsState struct {
 	KeyframeSeek     bool `json:"keyframeSeek"`
 	// HoldSpeed is the speed while a seek key is held, 0 for off.
 	HoldSpeed float64 `json:"holdSpeed"`
+	// QuickSpeed is the speed toggled by the quick-speed shortcut.
+	QuickSpeed float64 `json:"quickSpeed"`
 	HdrSplash bool    `json:"hdrSplash"`
 	Language  string  `json:"language"`
 	BlurOff   bool    `json:"blurOff"`
@@ -1354,6 +1377,14 @@ func holdSpeed(v float64) float64 {
 	return v
 }
 
+// quickSpeed is the setting QuickSpeed as the player uses it.
+func quickSpeed(v float64) float64 {
+	if v < 0.25 || v > 4 || v == 1 {
+		return 3
+	}
+	return v
+}
+
 // resolvedTheme turns the theme setting into "light" or "dark".
 func resolvedTheme(t string) string {
 	switch t {
@@ -1372,7 +1403,7 @@ var PlayerPrefsEvent = mygo.NewEvent[PlayerPrefsState]("myplayergo:player-prefs"
 func (a *AppAPI) PlayerPrefs() PlayerPrefsState {
 	snap := a.store.Snapshot()
 	s := snap.Settings
-	return PlayerPrefsState{ShowNetSpeed: s.ShowNetSpeed, ScreenshotButton: s.ScreenshotButton, SeekForwardSec: seekStep(s.SeekForwardSec), SeekBackSec: seekStep(s.SeekBackSec), KeyframeSeek: false, HoldSpeed: holdSpeed(s.HoldSpeed), HdrSplash: !s.HideHdrSplash, Language: i18n.Normalize(s.Language), BlurOff: s.BlurOff, Glass: s.PlayerGlass, HideChrome: hideChrome(s.FullscreenHideChrome), Theme: resolvedTheme(s.Theme), PlayerKeys: s.PlayerKeys, Lyrics: !s.LyricsOff, MusicStyle: musicStyle(s.MusicStyle), PictureDisplay: !s.PictureDisplayOff, FileNames: !s.ShowScrapedTitle, ClickPause: s.ClickPause, VrPrefsState: vrPrefsState(snap)}
+	return PlayerPrefsState{ShowNetSpeed: s.ShowNetSpeed, ScreenshotButton: s.ScreenshotButton, SeekForwardSec: seekStep(s.SeekForwardSec), SeekBackSec: seekStep(s.SeekBackSec), KeyframeSeek: false, HoldSpeed: holdSpeed(s.HoldSpeed), QuickSpeed: quickSpeed(s.QuickSpeed), HdrSplash: !s.HideHdrSplash, Language: i18n.Normalize(s.Language), BlurOff: s.BlurOff, Glass: s.PlayerGlass, HideChrome: hideChrome(s.FullscreenHideChrome), Theme: resolvedTheme(s.Theme), PlayerKeys: s.PlayerKeys, Lyrics: !s.LyricsOff, MusicStyle: musicStyle(s.MusicStyle), PictureDisplay: !s.PictureDisplayOff, FileNames: !s.ShowScrapedTitle, ClickPause: s.ClickPause, VrPrefsState: vrPrefsState(snap)}
 }
 
 func musicStyle(v string) string {

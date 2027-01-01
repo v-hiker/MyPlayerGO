@@ -781,6 +781,12 @@ export const PlayerChrome: React.FC<{
     return () => ro.disconnect();
   }, [desktopWin, overlayLayout, reportInsets]);
 
+  /* ---------- Quick speed toggle (remembers the speed before jumping) ---------- */
+  const prevSpeedRef = useRef<number | null>(null);
+  useEffect(() => {
+    prevSpeedRef.current = null;
+  }, [s.path]);
+
   /* ---------- Actions with feedback ---------- */
   const actions = useMemo(
     () => ({
@@ -920,8 +926,23 @@ export const PlayerChrome: React.FC<{
         case 'speedDown': actions.speed(Math.max(SPEED_MIN, Math.round((c.snap.speed - 0.25) * 100) / 100)); return true;
         case 'speedReset':
           if (c.snap.speed === 1) return false;
+          prevSpeedRef.current = null;
           actions.speed(1);
           return true;
+        case 'speedToggle': {
+          if (c.snap.live || hold.current?.on) return false;
+          const target = c.prefs.quickSpeed && c.prefs.quickSpeed > 0 ? c.prefs.quickSpeed : 3;
+          const cur = c.snap.speed || 1;
+          if (Math.abs(cur - target) < 0.01) {
+            const back = prevSpeedRef.current && Math.abs(prevSpeedRef.current - target) >= 0.01 ? prevSpeedRef.current : 1;
+            prevSpeedRef.current = null;
+            actions.speed(back);
+          } else {
+            prevSpeedRef.current = cur;
+            actions.speed(target);
+          }
+          return true;
+        }
         case 'frameForward':
         case 'frameBack':
           if (c.snap.live || c.snap.audio || c.kind !== 'mpv') return false;
@@ -1140,6 +1161,10 @@ export const PlayerChrome: React.FC<{
       if ((k === 's' || k === 'S') && !e.ctrlKey && !e.altKey && !e.metaKey && pillSkip(c, c.snap.path)) {
         e.preventDefault();
         if (overlayLayout) pokeFromKey();
+        return;
+      }
+      if (e.repeat && act === 'speedToggle') {
+        e.preventDefault();
         return;
       }
       if (!c.snap.image && holdDown(e, act)) {

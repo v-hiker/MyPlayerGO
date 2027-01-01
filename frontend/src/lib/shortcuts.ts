@@ -20,6 +20,7 @@ export interface ShortcutAction {
     | 'settings.shortcuts.speedDown'
     | 'settings.shortcuts.speedUp'
     | 'settings.shortcuts.speedReset'
+    | 'settings.shortcuts.speedToggle'
     | 'settings.shortcuts.frameBack'
     | 'settings.shortcuts.frameForward'
     | 'settings.shortcuts.onTop'
@@ -64,6 +65,7 @@ export const PLAYER_ACTIONS: ShortcutAction[] = ([
   { id: 'speedDown', group: 'playback', labelKey: 'settings.shortcuts.speedDown', defaults: ['['] },
   { id: 'speedUp', group: 'playback', labelKey: 'settings.shortcuts.speedUp', defaults: [']'] },
   { id: 'speedReset', group: 'playback', labelKey: 'settings.shortcuts.speedReset', defaults: ['Backspace'] },
+  { id: 'speedToggle', group: 'playback', labelKey: 'settings.shortcuts.speedToggle', defaults: ['z'] },
   { id: 'frameBack', group: 'playback', labelKey: 'settings.shortcuts.frameBack', defaults: [','] },
   { id: 'frameForward', group: 'playback', labelKey: 'settings.shortcuts.frameForward', defaults: ['.'] },
   { id: 'chapterPrev', group: 'playback', labelKey: 'settings.shortcuts.prevChapter', defaults: ['PageUp', 'p'] },

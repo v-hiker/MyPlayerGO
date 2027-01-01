@@ -272,6 +272,7 @@ type mbItem struct {
 		Played                bool    `json:"Played"`
 		IsFavorite            bool    `json:"IsFavorite"`
 		UnplayedItemCount     int     `json:"UnplayedItemCount"`
+		LastPlayedDate        string  `json:"LastPlayedDate"`
 	} `json:"UserData"`
 	MediaSources []struct {
 		ID        string `json:"Id"`

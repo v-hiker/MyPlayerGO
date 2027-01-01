@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAnime4KChainsUseInstalledFiles(t *testing.T) {
@@ -384,5 +385,115 @@ func TestInterpToDisplay(t *testing.T) {
 	e := Enhance{Interp: "nvidia", InterpRate: InterpToDisplay}.Normalized()
 	if e.InterpRate != InterpToDisplay || !strings.HasSuffix(workerFilter("C:/d", "nvidia:5", 0), ":user-data=5") {
 		t.Error(e.InterpRate, workerFilter("C:/d", "nvidia:5", 0))
+	}
+}
+
+func TestAnime4KBundleMainHookClamp(t *testing.T) {
+	root := t.TempDir()
+	c := &Controller{portableRoot: root}
+	dir := c.anime4kDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	clampSrc := strings.Join([]string{
+		"//!DESC Anime4K-v4.0-De-Ring-Compute-Statistics",
+		"//!HOOK MAIN",
+		"//!BIND HOOKED",
+		"//!SAVE STATSMAX",
+		"vec4 hook() { return vec4(1.0); }",
+		"",
+		"//!DESC Anime4K-v4.0-De-Ring-Clamp",
+		"//!HOOK PREKERNEL",
+		"//!BIND HOOKED",
+		"//!BIND STATSMAX",
+		"vec4 hook() {",
+		"\tfloat current_luma = 0.5;",
+		"\tfloat new_luma = 0.5;",
+		"    return HOOKED_tex(HOOKED_pos) - (current_luma - new_luma); ",
+		"}",
+	}, "\r\n")
+	if err := os.WriteFile(filepath.Join(dir, "Anime4K_Clamp_Highlights.glsl"), []byte(clampSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	names := anime4kChain("a", false)
+	for i := 1; i < len(names); i++ {
+		body := fmt.Sprintf("//!DESC stage-%d\n//!HOOK MAIN\n//!BIND MAIN\n//!SAVE conv2d_tf\nvec4 hook() { return conv2d_tf_texOff(vec2(0)); }\n", i)
+		if err := os.WriteFile(filepath.Join(dir, names[i]), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	paths := c.anime4kPaths(Enhance{Anime4K: "a"})
+	wantPath := filepath.Join(dir, ".chain-a-fast.glsl")
+	if len(paths) != 1 || paths[0] != wantPath {
+		t.Fatalf("anime4kPaths = %v, want [%s]", paths, wantPath)
+	}
+	if !isAnime4KPath(dir, paths[0]) {
+		t.Fatalf("bundle path should be recognized as Anime4K path: %s", paths[0])
+	}
+	base := []string{filepath.Join(root, "runtime", "shaders", "tone-adjust.glsl")}
+	merged, same := withAnime4K(dir, base, paths)
+	if same || len(merged) != 2 || merged[0] != wantPath {
+		t.Fatalf("withAnime4K add: %v %v", merged, same)
+	}
+	if _, same := withAnime4K(dir, merged, paths); !same {
+		t.Fatal("withAnime4K should report same when bundle already present")
+	}
+	removed, same := withAnime4K(dir, merged, nil)
+	if same || len(removed) != 1 || removed[0] != base[0] {
+		t.Fatalf("withAnime4K remove: %v %v", removed, same)
+	}
+
+	raw, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	if !strings.HasPrefix(got, anime4kBundleHeader) {
+		t.Fatalf("bundle missing header: %q", got[:min(len(got), 60)])
+	}
+	if strings.Contains(got, "//!HOOK PREKERNEL") {
+		t.Fatal("bundle must not contain //!HOOK PREKERNEL")
+	}
+	if strings.Contains(got, "\r") {
+		t.Fatal("bundle should normalize CRLF to LF")
+	}
+	iStats := strings.Index(got, "//!SAVE STATSMAX")
+	iS1 := strings.Index(got, "s1_conv2d_tf")
+	iS2 := strings.Index(got, "s2_conv2d_tf")
+	iClamp := strings.Index(got, "//!DESC Anime4K-v4.0-De-Ring-Clamp")
+	if iStats < 0 || iS1 < 0 || iS2 < 0 || iClamp < 0 || !(iStats < iS1 && iS1 < iS2 && iS2 < iClamp) {
+		t.Fatalf("unexpected bundle order: stats=%d s1=%d s2=%d clamp=%d", iStats, iS1, iS2, iClamp)
+	}
+	if !strings.Contains(got[iClamp:], "//!HOOK MAIN") {
+		t.Fatal("clamping pass should hook MAIN")
+	}
+	if !strings.Contains(got, "max(col.rgb - (current_luma - new_luma), vec3(0.0))") || !strings.Contains(got, ", col.a)") {
+		t.Fatal("clamping pass should clamp rgb >= 0 and preserve alpha")
+	}
+	if anime4kConv2dRe.MatchString(got) {
+		t.Fatal("unexpected unprefixed conv2d_ reference")
+	}
+
+	// Modify a source shader with a newer mtime and verify bundle regenerates.
+	updatedPath := filepath.Join(dir, names[1])
+	updated := "//!DESC updated-stage-1\n//!HOOK MAIN\n//!BIND MAIN\n//!SAVE conv2d_tf\nvec4 hook() { return conv2d_tf_texOff(vec2(0)); }\n"
+	if err := os.WriteFile(updatedPath, []byte(updated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(updatedPath, future, future); err != nil {
+		t.Fatal(err)
+	}
+	paths2 := c.anime4kPaths(Enhance{Anime4K: "a"})
+	if len(paths2) != 1 || paths2[0] != wantPath {
+		t.Fatalf("anime4kPaths after update = %v", paths2)
+	}
+	raw2, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw2), "updated-stage-1") {
+		t.Fatal("bundle was not regenerated after source shader changed")
 	}
 }

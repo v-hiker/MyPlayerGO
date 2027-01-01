@@ -16,6 +16,8 @@ import { MSStack } from '../components/ms/msCore';
 import { MSHero, MSRow, renderMSRoute } from '../components/ms/MSPages';
 import { MSLibraryCard, MSPosterCard, MSThumbCard } from '../components/ms/MSCards';
 import { useMSHomes } from '../lib/msHome';
+import { isExcludedLocalLib, isExcludedMSView, isExcludedServer, useVisibleHistory } from '../lib/homeScope';
+import { HomeScopeButton } from '../components/HomeScope';
 import { formatDuration } from '../data/mockData';
 import { isMediaServerProtocol, prettyTitle, serverType } from '../lib/servers';
 import { findBackdrops, metaKey, metaOf, metaToDetail, playedFileName, useMetaList, withMeta } from '../lib/meta';
@@ -156,7 +158,8 @@ function useLibraries(): Library[] {
 /** Unfinished films from this PC's history (not media-server items, whose
  * resume points come from the server). */
 function useContinue(skipMediaServers: boolean) {
-  const { media, history, servers, gatewayBase } = useApp();
+  const { media, servers, gatewayBase } = useApp();
+  const { visible: history } = useVisibleHistory();
   return useMemo(() => {
     const byPath = new Map(media.map((m) => [m.path, m]));
     const out: { item: MediaItem; remaining: number; fromHistory: HistoryEntry | null }[] = [];
@@ -570,26 +573,35 @@ const LibraryRows: React.FC<{ libraries: Library[]; library?: string; onOpen: (m
 
 const LibraryHome: React.FC<{ onOpenAddServer: () => void }> = ({ onOpenAddServer }) => {
   const tr = useT();
-  const { media, history, scanning, settings, updateSettings, setNav } = useApp();
-  const libraries = useLibraries();
+  const { media, history, scanning, settings, updateSettings, setNav, servers } = useApp();
+  const allLibraries = useLibraries();
+  const libraries = useMemo(
+    () => allLibraries.filter((l) => !isExcludedServer(settings.homeExcludeLibs, l.serverId) && !isExcludedLocalLib(settings.homeExcludeLibs, l.key)),
+    [allLibraries, settings.homeExcludeLibs],
+  );
   const cont = useContinue(false);
   const [library, setLibrary] = useState('');
+  useEffect(() => {
+    if (library && !libraries.some((l) => l.key === library)) setLibrary('');
+  }, [library, libraries]);
   const { page, setDetail, setShow } = useHomePage();
   const shown = useMemo(() => (library ? libraries.filter((l) => l.key === library) : libraries), [library, libraries]);
   const { items: heroItems, metas: heroMetas } = useHero(library, shown);
-  if (libraries.length === 0 && cont.length === 0 && !scanning) return <WelcomeHome onOpenAddServer={onOpenAddServer} empty={media.length === 0 && history.length === 0} />;
+  if (allLibraries.length === 0 && cont.length === 0 && !scanning && !(servers.length > 0 && (settings.homeExcludeLibs?.length ?? 0) > 0)) return <WelcomeHome onOpenAddServer={onOpenAddServer} empty={media.length === 0 && history.length === 0} />;
   return (
     <HomeStage page={page}>
     <div className="space-y-9 pt-1 pb-20">
       {heroItems.length > 0 && <LibraryHero items={heroItems} metas={heroMetas} libraries={libraries.map((l) => ({ key: l.key, name: l.name }))} library={library} onLibrary={setLibrary} onOpen={setDetail} />}
       <div className="space-y-9 px-6">
-        {heroItems.length === 0 && libraries.length > 1 && (
-          <div className="flex flex-wrap gap-1.5">
-            {[{ key: '', name: tr('common.all') }, ...libraries].map((l) => (
+        {(allLibraries.length > 0 || servers.length > 0) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {heroItems.length === 0 && libraries.length > 1 && [{ key: '', name: tr('common.all') }, ...libraries].map((l) => (
               <button key={l.key} type="button" onClick={() => setLibrary(l.key)} className="btn" data-size="sm" style={library === l.key ? { background: 'var(--accent)', color: 'var(--accent-fg)' } : undefined}>
                 {l.name}
               </button>
             ))}
+            <span className="flex-1" />
+            <HomeScopeButton localLibraries={allLibraries} />
           </div>
         )}
         {!library && <ContinueRow rows={cont} />}
@@ -619,11 +631,12 @@ const LibraryHome: React.FC<{ onOpenAddServer: () => void }> = ({ onOpenAddServe
 
 /* ---------- 媒体中心: Jellyfin / Emby first, with the user's folders ---------- */
 
-function useAllHomes(): { homes: MSHome[]; loading: boolean; servers: number } {
-  const { servers, history, isDesktop } = useApp();
-  const ids = servers.filter((s) => isMediaServerProtocol(s.protocol)).map((s) => s.id);
-  const { homes, loading } = useMSHomes(ids, history[0]?.playedAt ?? 0, isDesktop);
-  return { homes, loading, servers: ids.length };
+function useAllHomes(): { homes: MSHome[]; loading: boolean; servers: number; includedServers: number } {
+  const { servers, history, isDesktop, settings } = useApp();
+  const allIds = servers.filter((s) => isMediaServerProtocol(s.protocol)).map((s) => s.id);
+  const ids = allIds.filter((id) => !isExcludedServer(settings.homeExcludeLibs, id));
+  const { homes, loading } = useMSHomes(ids, history[0]?.playedAt ?? 0, isDesktop && ids.length > 0);
+  return { homes, loading, servers: allIds.length, includedServers: ids.length };
 }
 
 /** Takes turns from each list (featured from several servers). */
@@ -637,13 +650,27 @@ const MediaHome: React.FC<{ onOpenAddServer: () => void }> = ({ onOpenAddServer 
   const tr = useT();
   const { setNav, settings } = useApp();
   const { homes, loading, servers } = useAllHomes();
-  const libraries = useLibraries();
+  const allLocalLibraries = useLibraries();
+  const excluded = settings.homeExcludeLibs;
+  const libraries = useMemo(
+    () => allLocalLibraries.filter((l) => !isExcludedServer(excluded, l.serverId) && !isExcludedLocalLib(excluded, l.key)),
+    [allLocalLibraries, excluded],
+  );
+  const visibleHomes = useMemo(
+    () =>
+      homes.map((h) => ({
+        ...h,
+        views: h.views.filter((v) => !isExcludedMSView(excluded, h.serverId, v.id)),
+        latest: h.latest.filter((sh) => !isExcludedMSView(excluded, h.serverId, sh.view.id)),
+      })),
+    [homes, excluded],
+  );
   const cont = useContinue(true);
   const { page, setDetail, setShow } = useHomePage();
-  const featured = useMemo(() => interleave(homes.map((h) => h.featured), 10), [homes]);
-  const resume = useMemo(() => interleave(homes.map((h) => h.resume), 24), [homes]);
-  const nextUp = useMemo(() => interleave(homes.map((h) => h.nextUp), 24), [homes]);
-  const favs = useMemo(() => homes.flatMap((h) => h.favorites).slice(0, 30), [homes]);
+  const featured = useMemo(() => interleave(visibleHomes.map((h) => h.featured), 10), [visibleHomes]);
+  const resume = useMemo(() => interleave(visibleHomes.map((h) => h.resume), 24), [visibleHomes]);
+  const nextUp = useMemo(() => interleave(visibleHomes.map((h) => h.nextUp), 24), [visibleHomes]);
+  const favs = useMemo(() => visibleHomes.flatMap((h) => h.favorites).slice(0, 30), [visibleHomes]);
   const multi = homes.length > 1;
 
   if (servers === 0) {
@@ -679,28 +706,34 @@ const MediaHome: React.FC<{ onOpenAddServer: () => void }> = ({ onOpenAddServer 
     <div className="space-y-9 pt-1 pb-20">
       {featured.length > 0 ? <MSHero items={featured} /> : loading ? <div className="skeleton mx-5 h-[420px] rounded-[22px]" /> : null}
       <div className="space-y-9 px-6">
-        {(homes.some((h) => h.views.length) || libraries.length > 0) && (
+        {(servers > 0 || allLocalLibraries.length > 0) && (
           <section>
-            <SectionHead title={tr('home.mediaCenter.myMedia')} meta={homes.reduce((n, h) => n + h.views.length, 0) + libraries.length} />
-            <Shelf>
-              {homes.flatMap((h) =>
-                h.views.map((v, i) => (
-                  <div key={`${h.serverId}-${v.id}`} className="w-[290px] shrink-0">
-                    <MSLibraryCard item={v} index={i} caption={multi ? h.serverName : undefined} />
+            <SectionHead
+              title={tr('home.mediaCenter.myMedia')}
+              meta={visibleHomes.reduce((n, h) => n + h.views.length, 0) + libraries.length}
+              action={<HomeScopeButton localLibraries={allLocalLibraries} />}
+            />
+            {(visibleHomes.some((h) => h.views.length) || libraries.length > 0) && (
+              <Shelf>
+                {visibleHomes.flatMap((h) =>
+                  h.views.map((v, i) => (
+                    <div key={`${h.serverId}-${v.id}`} className="w-[290px] shrink-0">
+                      <MSLibraryCard item={v} index={i} caption={multi ? h.serverName : undefined} />
+                    </div>
+                  )),
+                )}
+                {libraries.map((l, i) => (
+                  <div key={l.key} className="w-[290px] shrink-0">
+                    <LocalLibraryCard library={l} index={i} onOpen={() => setNav(browseTarget(l))} />
                   </div>
-                )),
-              )}
-              {libraries.map((l, i) => (
-                <div key={l.key} className="w-[290px] shrink-0">
-                  <LocalLibraryCard library={l} index={i} onOpen={() => setNav(browseTarget(l))} />
-                </div>
-              ))}
-            </Shelf>
+                ))}
+              </Shelf>
+            )}
           </section>
         )}
         <ContinueRow rows={cont} extra={resume} />
         <MSRow title={tr('home.mediaCenter.nextUp')} kind="thumb" items={nextUp} showTime={false} />
-        {homes.flatMap((h) =>
+        {visibleHomes.flatMap((h) =>
           h.latest.map((sh) => <MSRow key={`${h.serverId}-${sh.view.id}`} title={tr('home.mediaCenter.recentlyAddedIn', { name: sh.view.name })} meta={multi ? h.serverName : undefined} kind="poster" wrap={Boolean(settings.homeWrap)} items={sh.items} onMore={() => setNav(`browse:${h.serverId}:${encodeURIComponent('/' + sh.view.id)}` as MainNavId)} />),
         )}
         {favs.length > 0 && (
@@ -762,7 +795,8 @@ const WEEK_KEYS: MessageKey[] = ['home.weekdays.sun', 'home.weekdays.mon', 'home
 
 const WelcomeHome: React.FC<{ onOpenAddServer: () => void; empty?: boolean }> = ({ onOpenAddServer, empty }) => {
   const tr = useT();
-  const { openLocalFilePicker, pickAndAddShortcut, setNav, isDesktop, history, playRawPath, servers, settings, activeProfile } = useApp();
+  const { openLocalFilePicker, pickAndAddShortcut, setNav, isDesktop, playRawPath, servers, settings, activeProfile } = useApp();
+  const { visible: history } = useVisibleHistory();
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 30_000);

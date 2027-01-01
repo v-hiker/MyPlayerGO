@@ -35,6 +35,7 @@ function resolution(w: number, h: number): Feature | null {
   if (!w && !h) return null;
   if (w >= 7000 || h >= 4000) return { kind: 'res', label: '8K', title: t('media.res8k') };
   if (w >= 3800 || h >= 2000) return { kind: 'res', label: '4K', title: t('media.res4k', { w, h }) };
+  if (w >= 2500 || h >= 1400) return { kind: 'res', label: '1440P', title: t('media.res1440p', { w, h }) };
   if (w >= 1900 || h >= 1000) return { kind: 'res', label: '1080P', title: t('media.res1080p', { w, h }) };
   if (w >= 1200 || h >= 700) return { kind: 'res', label: '720P', title: t('media.res720p', { w, h }) };
   return { kind: 'res', label: 'SD', title: t('media.resSd', { w, h }) };

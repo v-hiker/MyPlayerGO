@@ -5,6 +5,7 @@ import { useMSHomes } from '../lib/msHome';
 import { useChanged } from '../lib/pages';
 import { Icon } from '../components/icons/Icon';
 import { ServerLogo } from '../components/ServerLogo';
+import { HomeScopeButton } from '../components/HomeScope';
 import { Button, EmptyState, IconButton } from '../components/ui/Primitives';
 import { GlidePill, useGlideActive, useGlideHover } from '../components/ui/Glide';
 import { MSStack, useMSNav } from '../components/ms/msCore';
@@ -244,6 +245,7 @@ export const MediaServerView: React.FC<{ server: MountServer; onEditServer: (s: 
         <Tabs tab={tab} onTab={onTab} />
         <div className="flex flex-1 items-center justify-end gap-2">
           <LineSwitch server={server} onChanged={reload} />
+          <HomeScopeButton serverId={server.id} homes={home ? [home] : []} compact />
           <IconButton icon="rotate-cw" label={tr('common.refresh')} tipSide="bottom" size="sm" onClick={reload} />
           <IconButton icon="pencil" label={tr('browser.editConnection')} tipSide="bottom" size="sm" onClick={() => onEditServer(server)} />
           {home && (

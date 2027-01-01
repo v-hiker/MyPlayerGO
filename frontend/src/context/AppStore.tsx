@@ -16,6 +16,8 @@ import {
 } from '../data/mockData';
 import { isCloudAccount, syncLocationLabel } from '../lib/syncLocation';
 import { desktopBridge, errorMessage, isMyGoDesktop, onDesktopEvent, type BackendStatePayload, type RemoteAccount, type SettingsResetScope } from '../lib/bridge';
+import { affectedMSServers } from '../lib/homeScope';
+import { invalidateHomes } from '../lib/msHome';
 import { applyAccent } from '../lib/accent';
 import { accentInUse, LOOK_VARS, lookVars, themeInUse } from '../lib/pluginLook';
 import { loadPlugins, usePlugins } from '../lib/plugins';
@@ -561,7 +563,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const next = { ...prev, ...patch };
         // An accent picked by hand goes over the theme's.
         if (patch.accent !== undefined && prev.themePack) next.themeAccentOff = true;
-        if (isDesktop) void desktopBridge.saveSettings(next).catch(() => {});
+        if (isDesktop) {
+          const saved = desktopBridge.saveSettings(next).catch(() => {});
+          if (patch.homeExcludeLibs !== undefined) {
+            const ids = affectedMSServers(prev.homeExcludeLibs, next.homeExcludeLibs);
+            if (ids.length) void saved.then(() => invalidateHomes(ids));
+          }
+        }
         return next;
       });
     },
@@ -582,6 +590,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Go leaves false omitempty fields out: start from the defaults, not from prev.
         setLocale(st.settings.language);
         setSettings((prev) => ({ ...INITIAL_SOFTWARE_SETTINGS, ...st.settings, windowFrameMode: prev.windowFrameMode }));
+        if (scope === 'general' || scope === 'app' || scope === 'all') invalidateHomes();
       }
       if (st.defaultSubtitleStyle) {
         setDefaultSubtitleStyle(st.defaultSubtitleStyle);

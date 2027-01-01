@@ -80,6 +80,21 @@ async function loadRest(id: string, top: MSHome): Promise<void> {
   }
 }
 
+/** Reads a cached media-server home without making any request. */
+export function cachedHome(serverId: string): MSHome | undefined {
+  return homes.get(serverId);
+}
+
+/** Forces cached media-server homes to refetch (e.g. after library scope changes). */
+export function invalidateHomes(serverIds?: string[]) {
+  const ids = serverIds && serverIds.length ? serverIds : [...homes.keys()];
+  for (const id of ids) {
+    homeAt.delete(id);
+    restAt.delete(id);
+    if (homes.has(id)) void loadHome(id, true).catch(() => {});
+  }
+}
+
 /** Loads a server's home; done once its first part is there. The rest follows,
  * unless it came within the last minutes (`all` asks for it anyway). */
 export function loadHome(id: string, all = false): Promise<void> {

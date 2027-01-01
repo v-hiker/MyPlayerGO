@@ -2,6 +2,7 @@ import { useApp } from '../context/AppStore';
 import { useT } from '../i18n';
 import { desktopBridge, errorMessage, getDesktopPlatform, isLinux, isMacOS } from '../lib/bridge';
 import { REMOTE_FS, isMediaServerProtocol, playablePath, readablePath } from '../lib/servers';
+import { isExcludedServer, serverKey, toggleExcludeKey } from '../lib/homeScope';
 import { copyText, type MenuEntry } from './ui/ContextMenu';
 import type { MediaItem, MountServer, SidebarPin } from '../types/app';
 import { cancelMatch, metaOf, openMatchPicker, rescrapeItems, resetMatch, scrapable } from '../lib/meta';
@@ -36,7 +37,7 @@ export interface FolderTarget {
 export function useItemMenus() {
   const t = useT();
   const app = useApp();
-  const { playItem, openMediaInfo, openSpeedTest, showToast, togglePin, isPinned, toggleHomeFolder, isHomeFolder, servers } = app;
+  const { playItem, openMediaInfo, openSpeedTest, showToast, togglePin, isPinned, toggleHomeFolder, isHomeFolder, servers, settings, updateSettings } = app;
   const downloads = useDownloadActions();
   playerRunning(); // starts watching, so that the first menu knows
   const { isWatched, setWatched } = useWatchedMarks();
@@ -193,18 +194,22 @@ export function useItemMenus() {
     ];
   };
 
-  const server = (s: MountServer, opts: { onOpen: () => void; onEdit: () => void; onDelete: () => void; onRefresh: () => void }): MenuEntry[] => [
-    { label: t('common.open'), icon: 'folder-open', onSelect: opts.onOpen },
-    { type: 'sep' },
-    { label: s.pinned ? t('menus.unpinFromSidebar') : t('menus.pinToSidebar'), icon: s.pinned ? 'pin-off' : 'pin', onSelect: () => togglePin({ kind: 'server', serverId: s.id, path: '/', name: s.name }) },
-    { label: t('menus.editConnection'), icon: 'pencil', onSelect: opts.onEdit },
-    { label: t('servers.speedTest'), icon: 'gauge', onSelect: () => openSpeedTest({ label: s.name, serverId: s.id, path: '/', isFile: false }) },
-    { label: t('menus.reorganizeHome'), icon: 'sync', disabled: !(s.libraryPaths?.length), onSelect: opts.onRefresh },
-    { type: 'sep' },
-    { label: t('menus.copyAddress'), icon: 'copy', onSelect: () => copy(s.address, t('menus.whatAddress')) },
-    { type: 'sep' },
-    { label: t('menus.removeServer'), icon: 'trash', danger: true, onSelect: opts.onDelete },
-  ];
+  const server = (s: MountServer, opts: { onOpen: () => void; onEdit: () => void; onDelete: () => void; onRefresh: () => void }): MenuEntry[] => {
+    const excluded = isExcludedServer(settings.homeExcludeLibs, s.id);
+    return [
+      { label: t('common.open'), icon: 'folder-open', onSelect: opts.onOpen },
+      { type: 'sep' },
+      { label: s.pinned ? t('menus.unpinFromSidebar') : t('menus.pinToSidebar'), icon: s.pinned ? 'pin-off' : 'pin', onSelect: () => togglePin({ kind: 'server', serverId: s.id, path: '/', name: s.name }) },
+      { label: excluded ? t('menus.includeInHome') : t('menus.excludeFromHome'), icon: excluded ? 'eye' : 'eye-off', onSelect: () => updateSettings({ homeExcludeLibs: toggleExcludeKey(settings.homeExcludeLibs, serverKey(s.id)) }) },
+      { label: t('menus.editConnection'), icon: 'pencil', onSelect: opts.onEdit },
+      { label: t('servers.speedTest'), icon: 'gauge', onSelect: () => openSpeedTest({ label: s.name, serverId: s.id, path: '/', isFile: false }) },
+      { label: t('menus.reorganizeHome'), icon: 'sync', disabled: !(s.libraryPaths?.length), onSelect: opts.onRefresh },
+      { type: 'sep' },
+      { label: t('menus.copyAddress'), icon: 'copy', onSelect: () => copy(s.address, t('menus.whatAddress')) },
+      { type: 'sep' },
+      { label: t('menus.removeServer'), icon: 'trash', danger: true, onSelect: opts.onDelete },
+    ];
+  };
 
   /** 重新刮削 for a show kept in a folder of its own. */
   const rescrapeShowFolder = (target: FolderTarget): MenuEntry[] => (desktopBridge.isDesktop() ? [{ label: t('menus.rescrape'), icon: 'sync', onSelect: () => scrapeFolder(target, true) }] : []);

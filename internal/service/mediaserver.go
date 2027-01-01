@@ -2,7 +2,9 @@ package service
 
 import (
 	"errors"
+	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo"
 
@@ -11,6 +13,35 @@ import (
 	"github.com/WhiteBr1ck/MyPlayerGO/internal/vfs"
 	"github.com/WhiteBr1ck/MyPlayerGO/internal/winx"
 )
+
+var historyRemoteIDRe = regexp.MustCompile(`(?i)/(?:Videos|Audio)/([0-9a-f-]+)/`)
+
+func (a *AppAPI) excludedMSViews(serverID string) map[string]bool {
+	prefix := "ms:" + serverID + ":"
+	var out map[string]bool
+	for _, k := range a.store.Snapshot().Settings.HomeExcludeLibs {
+		if strings.HasPrefix(k, prefix) {
+			id := strings.TrimPrefix(k, prefix)
+			if id != "" {
+				if out == nil {
+					out = make(map[string]bool)
+				}
+				out[id] = true
+			}
+		}
+	}
+	return out
+}
+
+func historyRemoteID(h store.HistoryEntry) string {
+	if h.RemoteID != "" {
+		return h.RemoteID
+	}
+	if m := historyRemoteIDRe.FindStringSubmatch(h.Path); len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
 
 // The Jellyfin / Emby pages: home rows, libraries, series, user data.
 
@@ -25,13 +56,26 @@ func (a *AppAPI) mediaServer(id string) (store.MountServer, error) {
 	return srv, nil
 }
 
+// MSViews returns only a media server's library list (/Views), without home rows or counts.
+func (a *AppAPI) MSViews(serverID string) ([]vfs.MSItem, error) {
+	srv, err := a.mediaServer(serverID)
+	if err != nil {
+		return []vfs.MSItem{}, err
+	}
+	views, err := vfs.MediaServerViews(srv, a.gateway.BaseURL)
+	if views == nil {
+		views = []vfs.MSItem{}
+	}
+	return views, err
+}
+
 // MSHome returns a media server's home page.
 func (a *AppAPI) MSHome(serverID string) (vfs.MSHome, error) {
 	srv, err := a.mediaServer(serverID)
 	if err != nil {
 		return vfs.MSHome{}, err
 	}
-	h, err := vfs.MediaServerHome(srv, a.gateway.BaseURL)
+	h, err := vfs.MediaServerHomeFiltered(srv, a.gateway.BaseURL, a.excludedMSViews(serverID))
 	a.markServer(serverID, err, -1, -1)
 	return h, err
 }
@@ -42,7 +86,7 @@ func (a *AppAPI) MSContinue(serverID string) (vfs.MSContinue, error) {
 	if err != nil {
 		return vfs.MSContinue{}, err
 	}
-	return vfs.MediaServerContinue(srv, a.gateway.BaseURL)
+	return vfs.MediaServerContinueFiltered(srv, a.gateway.BaseURL, a.excludedMSViews(serverID))
 }
 
 // MSLatest returns the newest items of the libraries ids, in their order.
@@ -87,7 +131,84 @@ func (a *AppAPI) MSItems(serverID string, q vfs.MSQuery) (vfs.MSPage, error) {
 	if err != nil {
 		return vfs.MSPage{Items: []vfs.MSItem{}}, err
 	}
-	return vfs.MediaServerItems(srv, a.gateway.BaseURL, q)
+	return vfs.MediaServerItemsFiltered(srv, a.gateway.BaseURL, q, a.excludedMSViews(serverID))
+}
+
+// ResolveHistoryLibraries backfills LibraryID on existing Emby/Jellyfin history
+// entries for servers that have excluded libraries configured.
+func (a *AppAPI) ResolveHistoryLibraries() ([]store.HistoryEntry, error) {
+	snap := a.store.Snapshot()
+	type task struct {
+		serverID string
+		itemID   string
+		srv      store.MountServer
+	}
+	seen := make(map[string]struct{})
+	var tasks []task
+	for _, h := range snap.History {
+		if h.LibraryID != "" {
+			continue
+		}
+		if len(a.excludedMSViews(h.ServerID)) == 0 {
+			continue
+		}
+		itemID := historyRemoteID(h)
+		if itemID == "" {
+			continue
+		}
+		srv, ok := a.serverByID(h.ServerID)
+		if !ok || (srv.Protocol != "Emby" && srv.Protocol != "Jellyfin") {
+			continue
+		}
+		key := h.ServerID + "|" + itemID
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		tasks = append(tasks, task{serverID: h.ServerID, itemID: itemID, srv: srv})
+	}
+	if len(tasks) == 0 {
+		return snap.History, nil
+	}
+	resolved := make(map[string]string, len(tasks))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 6)
+	for _, tk := range tasks {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func(t task) {
+			defer func() { <-slots; wg.Done() }()
+			libID, err := vfs.MediaServerItemLibrary(t.srv, t.itemID)
+			if err == nil && libID != "" {
+				mu.Lock()
+				resolved[t.serverID+"|"+t.itemID] = libID
+				mu.Unlock()
+			}
+		}(tk)
+	}
+	wg.Wait()
+	if len(resolved) == 0 {
+		return snap.History, nil
+	}
+	changed := false
+	_ = a.store.Update(func(s *store.State) {
+		for i := range s.History {
+			if s.History[i].LibraryID != "" {
+				continue
+			}
+			itemID := historyRemoteID(s.History[i])
+			if libID, ok := resolved[s.History[i].ServerID+"|"+itemID]; ok && libID != "" {
+				s.History[i].LibraryID = libID
+				changed = true
+			}
+		}
+	})
+	out := a.store.Snapshot().History
+	if changed {
+		broadcastHistory(a, out)
+	}
+	return out, nil
 }
 
 // MSItem returns one item.

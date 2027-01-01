@@ -360,6 +360,8 @@ export interface PlayerPrefs {
   seekBackSec: number;
   /** The speed while a seek key is held, 0 for off. */
   holdSpeed?: number;
+  /** The toggle speed of the quick-speed shortcut. */
+  quickSpeed?: number;
   keyframeSeek: boolean;
   language?: 'zh-CN' | 'zh-TW' | 'en-US';
   /** 关闭模糊: no blur anywhere (solid panels, no blur under the islands). */
@@ -466,6 +468,7 @@ export const desktopBridge = {
   // Jellyfin / Emby
   /** The home page's first part; lib/msHome asks for the rest. */
   msHome: (serverId: string) => rpc<MSHome>('MSHome', serverId),
+  msViews: (serverId: string) => rpc<MSItem[]>('MSViews', serverId),
   msContinue: (serverId: string) => rpc<Pick<MSHome, 'resume' | 'nextUp'>>('MSContinue', serverId),
   msLatest: (serverId: string, ids: string[]) => rpc<MSItem[][]>('MSLatest', serverId, ids),
   msViewCounts: (serverId: string, views: MSViewCount[]) => rpc<MSViewCount[]>('MSViewCounts', serverId, views),
@@ -479,6 +482,7 @@ export const desktopBridge = {
   msGenres: (serverId: string, parentId: string) => rpc<string[]>('MSGenres', serverId, parentId),
   msPerson: (serverId: string, id: string) => rpc<MSPerson>('MSPerson', serverId, id),
   msCounts: (serverId: string) => rpc<MSCounts>('MSCounts', serverId),
+  resolveHistoryLibraries: () => rpc<HistoryEntry[]>('ResolveHistoryLibraries'),
   // Plex: signing in with a Plex account, then picking one of its servers
   driveSignInStart: (kind: string, serverId: string, opts: Record<string, string>) => rpc<DriveSignInState>('DriveSignInStart', kind, serverId, opts),
   /** 更多网盘: every other drive OpenList knows, and what each asks for. */

@@ -31,6 +31,7 @@ import { findSettings, jumpToSetting, settingsQuery, SettingsFindResults, useCjk
 import { HOME_STYLES } from './HomeView';
 import { SidebarSettings } from '../components/SidebarSettings';
 import { CalendarRangeSettings } from '../components/CalendarRange';
+import { HomeScopeSettings } from '../components/HomeScope';
 import { fmtSpeed } from '../components/player/PlayerCards';
 import type { AudioOutput, BDJStatus, EndAction, EnhanceFeatureKey, EnhanceFeatures, ExtensionCatalog, ExtensionCategory, ExtensionItem, ExtensionProgress, FullscreenHide, HomeStyle, NvidiaInterpStatus, ScreenshotFormat, ThemePreference, ScrapeSource } from '../types/app';
 import { AboutSection } from '../components/AboutSection';
@@ -2307,6 +2308,7 @@ export const SettingsView: React.FC = () => {
               />
             </SettingGroup>
             <SidebarSettings />
+            <HomeScopeSettings />
             <CalendarRangeSettings />
           </>
         )}
@@ -2344,7 +2346,6 @@ export const SettingsView: React.FC = () => {
                 icon="gauge"
                 label={tr('settings.playback.holdLabel')}
                 description={tr('settings.playback.holdDesc')}
-                last
                 control={
                   <Select
                     ariaLabel={tr('settings.playback.holdLabel')}
@@ -2352,6 +2353,21 @@ export const SettingsView: React.FC = () => {
                     value={String(settings.holdSpeed || 2.5)}
                     options={[...[1.5, 2, 2.5, 3, 4].map((v) => ({ value: String(v), label: fmtSpeed(v) })), { value: '-1', label: tr('settings.playback.holdOff') }]}
                     onChange={(v) => updateSettings({ holdSpeed: Number(v) })}
+                  />
+                }
+              />
+              <SettingRow
+                icon="gauge"
+                label={tr('settings.playback.quickSpeedLabel')}
+                description={tr('settings.playback.quickSpeedDesc')}
+                last
+                control={
+                  <Select
+                    ariaLabel={tr('settings.playback.quickSpeedLabel')}
+                    width={200}
+                    value={String(settings.quickSpeed || 3)}
+                    options={[1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4].map((v) => ({ value: String(v), label: fmtSpeed(v) }))}
+                    onChange={(v) => updateSettings({ quickSpeed: Number(v) })}
                   />
                 }
               />

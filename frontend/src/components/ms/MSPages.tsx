@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppStore';
+import { isExcludedMSView } from '../../lib/homeScope';
 import { desktopBridge, errorMessage } from '../../lib/bridge';
 import { Glyph, Icon } from '../icons/Icon';
 import { FeatureBadges } from '../FeatureBadges';
@@ -182,25 +183,29 @@ export function libraryTypes(view: MSItem): string[] {
 export const MSHomeRows: React.FC<{ home: MSHome; showLibraries?: boolean }> = ({ home, showLibraries = true }) => {
   const tr = useT();
   const nav = useMSNav();
+  const { settings } = useApp();
+  const excluded = settings.homeExcludeLibs;
   const sid = home.serverId;
+  const visibleViews = useMemo(() => home.views.filter((v) => !isExcludedMSView(excluded, sid, v.id)), [home.views, excluded, sid]);
+  const visibleLatest = useMemo(() => home.latest.filter((sh) => !isExcludedMSView(excluded, sid, sh.view.id)), [home.latest, excluded, sid]);
   return (
     <>
-      {showLibraries && <MSRow title={tr('home.mediaCenter.myMedia')} meta={home.views.length} kind="library" items={home.views} />}
+      {showLibraries && <MSRow title={tr('home.mediaCenter.myMedia')} meta={visibleViews.length} kind="library" items={visibleViews} />}
       <MSRow
         title={tr('home.continueWatching')}
         kind="thumb"
         items={home.resume}
-        onMore={() => nav.push({ kind: 'list', serverId: sid, title: tr('home.continueWatching'), wide: true, query: { filters: ['resumable'], recursive: true, types: ['Movie', 'Episode', 'Video'], sortBy: 'played', sortOrder: 'desc' } })}
+        onMore={() => nav.push({ kind: 'list', serverId: sid, title: tr('home.continueWatching'), wide: true, query: { filters: ['resumable'], recursive: true, types: ['Movie', 'Episode', 'Video'], sortBy: 'played', sortOrder: 'desc', excludeHome: true } })}
       />
       <MSRow title={tr('home.mediaCenter.nextUp')} kind="thumb" items={home.nextUp} showTime={false} onMore={() => nav.push({ kind: 'list', serverId: sid, title: tr('home.mediaCenter.nextUp'), wide: true, items: home.nextUp, query: {} })} />
-      {home.latest.map((sh) => (
+      {visibleLatest.map((sh) => (
         <MSRow key={sh.view.id} title={tr('home.mediaCenter.recentlyAddedIn', { name: sh.view.name })} kind="poster" items={sh.items} onMore={() => nav.push({ kind: 'library', serverId: sid, view: sh.view })} />
       ))}
       <MSRow
         title={tr('nav.favorites')}
         kind="poster"
         items={home.favorites}
-        onMore={() => nav.push({ kind: 'list', serverId: sid, title: tr('nav.favorites'), query: { filters: ['favorite'], recursive: true, types: ['Movie', 'Series', 'Episode'], sortBy: 'name' } })}
+        onMore={() => nav.push({ kind: 'list', serverId: sid, title: tr('nav.favorites'), query: { filters: ['favorite'], recursive: true, types: ['Movie', 'Series', 'Episode'], sortBy: 'name', excludeHome: true } })}
       />
     </>
   );
@@ -1353,12 +1358,14 @@ export const MSLibraryPage: React.FC<{ serverId: string; view: MSItem }> = ({ se
   const tr = useT();
   const menu = useContextMenu();
   const { servers } = useApp();
-  const feiniu = servers.find((s) => s.id === serverId)?.protocol === '飞牛影视';
+  const proto = servers.find((s) => s.id === serverId)?.protocol;
+  const feiniu = proto === '飞牛影视';
+  const supportsFolderMode = proto === 'Emby' || proto === 'Jellyfin';
   const sorts = feiniu ? SORTS.filter((s) => FEINIU_SORTS.has(s.key)) : SORTS;
   const storeKey = `mpg.ms.lib.${serverId}.${view.id}`;
   const saved = useMemo(() => {
     try {
-      return JSON.parse(localStorage.getItem(storeKey) || '{}') as { sort?: MSSort; dir?: 'asc' | 'desc'; filter?: MSFilter | 'all' };
+      return JSON.parse(localStorage.getItem(storeKey) || '{}') as { sort?: MSSort; dir?: 'asc' | 'desc'; filter?: MSFilter | 'all'; folder?: boolean };
     } catch {
       return {};
     }
@@ -1366,23 +1373,29 @@ export const MSLibraryPage: React.FC<{ serverId: string; view: MSItem }> = ({ se
   const [sort, setSort] = useState<MSSort>(saved.sort ?? 'added');
   const [dir, setDir] = useState<'asc' | 'desc'>(saved.dir ?? 'desc');
   const [filter, setFilter] = useState<MSFilter | 'all'>(saved.filter ?? 'all');
+  const [folderMode, setFolderMode] = useState<boolean>(Boolean(saved.folder));
   const [genre, setGenre] = useState('');
-  useEffect(() => localStorage.setItem(storeKey, JSON.stringify({ sort, dir, filter })), [storeKey, sort, dir, filter]);
+  useEffect(() => localStorage.setItem(storeKey, JSON.stringify({ sort, dir, filter, ...(folderMode ? { folder: true } : {}) })), [storeKey, sort, dir, filter, folderMode]);
   const [genres] = useMSFetch(() => desktopBridge.msGenres(serverId, view.id), [serverId, view.id], [] as string[]);
   const types = libraryTypes(view);
   const isFolderLike = view.type === 'BoxSet' || view.type === 'Folder';
+  const inFolders = isFolderLike || (supportsFolderMode && folderMode);
   const grid = useGrid(
     serverId,
-    { parentId: view.id, types: isFolderLike ? [] : types, recursive: !isFolderLike, sortBy: sort, sortOrder: dir, filters: filter === 'all' ? [] : [filter], genres: genre ? [genre] : [] },
-    [view.id, sort, dir, filter, genre],
+    { parentId: view.id, types: inFolders ? [] : types, recursive: !inFolders, sortBy: sort, sortOrder: dir, filters: filter === 'all' ? [] : [filter], genres: !inFolders && genre ? [genre] : [] },
+    [view.id, sort, dir, filter, genre, inFolders],
   );
+  const shownItems = useMemo(() => {
+    if (!inFolders || dir !== 'desc' || grid.items.length < grid.total || !grid.items.some((it) => it.type === 'Folder')) return grid.items;
+    return [...grid.items.filter((it) => it.type === 'Folder'), ...grid.items.filter((it) => it.type !== 'Folder')];
+  }, [inFolders, dir, grid.items, grid.total]);
   const after = useAfterPlayback();
   useChanged(() => grid.refresh(), [after]);
   const sortLabel = tr(SORTS.find((s) => s.key === sort)?.labelKey ?? 'ms.sorts.name');
 
   return (
     <div className="px-6 pt-1 pb-12">
-      <PageHead title={view.name} meta={grid.total ? tr('home.itemCount', { count: grid.total }) : undefined}>
+      <PageHead title={view.name} meta={grid.total ? tr(inFolders ? 'browser.itemsCount' : 'home.itemCount', { count: grid.total }) : undefined}>
         <Segmented<MSFilter | 'all'>
           size="sm"
           value={filter}
@@ -1394,7 +1407,26 @@ export const MSLibraryPage: React.FC<{ serverId: string; view: MSItem }> = ({ se
             { value: 'favorite', label: tr('ms.filters.favorite') },
           ]}
         />
-        {genres.length > 0 && (
+        {supportsFolderMode && !isFolderLike && (
+          <button
+            type="button"
+            className="btn"
+            data-size="sm"
+            aria-pressed={folderMode}
+            data-tip={tr('ms.folderModeTip')}
+            data-tip-side="bottom"
+            style={folderMode ? { background: 'var(--accent-soft-strong)', color: 'var(--accent-ink)' } : undefined}
+            onClick={() => {
+              const next = !folderMode;
+              setFolderMode(next);
+              if (next) setGenre('');
+            }}
+          >
+            <Icon name="folder" size={14} still />
+            {tr('ms.folderMode')}
+          </button>
+        )}
+        {!inFolders && genres.length > 0 && (
           <button
             type="button"
             className="btn"
@@ -1450,7 +1482,7 @@ export const MSLibraryPage: React.FC<{ serverId: string; view: MSItem }> = ({ se
         <EmptyState icon="film" title={filter === 'all' && !genre ? tr('ms.libEmpty') : tr('ms.libNoMatch')} />
       ) : (
         <>
-          <Grid items={grid.items} loading={grid.loading} />
+          <Grid items={shownItems} loading={grid.loading} />
           {grid.items.length < grid.total && <Sentinel onHit={grid.more} />}
         </>
       )}

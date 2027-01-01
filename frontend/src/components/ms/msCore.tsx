@@ -365,7 +365,7 @@ export function useMSActions() {
       if (playable) entries.push({ label: resumable ? tr('menus.continuePlay') : item.type === 'Series' ? tr('ms.playNextEp') : tr('common.play'), icon: 'play', onSelect: () => void play(item) });
       if (resumable) entries.push({ label: tr('detail.fromStart'), icon: 'rewind', onSelect: () => void play(item, { fromStart: true }) });
       if (m && playerRunning()) entries.push({ label: tr('menus.playNext'), icon: 'playlist', onSelect: () => void desktopBridge.playlistAddNext([toPlaylistItem(m)]).then(() => showToast(tr('menus.addedNext'))).catch((e) => showToast(errorMessage(e))) });
-      if (open) entries.push({ label: tr('ms.viewDetail'), icon: 'info', onSelect: open });
+      if (open) entries.push(item.type === 'Folder' ? { label: tr('menus.openFolder'), icon: 'folder', onSelect: open } : { label: tr('ms.viewDetail'), icon: 'info', onSelect: open });
       entries.push({ type: 'sep' });
       entries.push({ label: item.played ? tr('ms.markUnplayed') : tr('ms.markPlayed'), icon: item.played ? 'eye-off' : 'circle-check', onSelect: () => setPlayed(item, !item.played) });
       entries.push({ label: item.favorite ? tr('detail.unfavorite') : tr('detail.favorite'), icon: item.favorite ? 'heart-minus' : 'heart-plus', onSelect: () => setFavorite(item, !item.favorite) });
@@ -402,6 +402,7 @@ export function fmtRuntime(sec?: number): string {
 
 /** The line under an item's name: an episode's label and title, else the year. */
 export function msSubtitle(item: MSItem): string {
+  if (item.type === 'Folder') return item.childCount ? t('browser.itemsCount', { count: item.childCount }) : t('common.folder');
   if (item.type === 'Episode') return [item.episodeLabel, item.seriesName ? item.name : ''].filter(Boolean).join(' ');
   if (item.type === 'Series' && item.year) return item.status === 'Continuing' ? t('ms.yearContinuing', { year: item.year }) : String(item.year);
   return item.year ? String(item.year) : '';

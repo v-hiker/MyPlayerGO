@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppStore';
+import { useVisibleHistory } from '../lib/homeScope';
+import { HomeScopeButton } from '../components/HomeScope';
 import { formatDuration } from '../data/mockData';
 import { Button, EmptyState, IconButton, Segmented } from '../components/ui/Primitives';
 import { useContextMenu } from '../components/ui/ContextMenu';
@@ -177,7 +179,8 @@ const HistoryRow: React.FC<{ h: HistoryEntry; index: number }> = ({ h, index }) 
 
 export const HistoryView: React.FC = () => {
   const tr = useT();
-  const { history, clearHistory } = useApp();
+  const { clearHistory } = useApp();
+  const { visible: history, hiddenCount } = useVisibleHistory();
   // 票夹 lives here as a second tab: the passes are what the history ended in.
   const { tickets } = useTickets();
   const [tab, setTab] = useState<'history' | 'tickets'>(() => (consumeWalletRequest() || (!isMyGoDesktop() && new URLSearchParams(window.location.search).get('tab') === 'tickets') ? 'tickets' : 'history'));
@@ -224,8 +227,22 @@ export const HistoryView: React.FC = () => {
   if (history.length === 0) {
     return (
       <div className="px-6 pt-2">
-        <div className="flex h-8 items-center">{tabs}</div>
-        <EmptyState icon="history" title={tr('history.emptyTitle')} description={tr('history.emptyDesc')} />
+        <div className="flex h-8 items-center justify-between gap-3">
+          {tabs}
+          {hiddenCount > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="t-xs t-num" style={{ color: 'var(--ink-3)' }}>
+                {tr('history.hiddenCount', { count: hiddenCount })}
+              </span>
+              <HomeScopeButton />
+            </div>
+          )}
+        </div>
+        <EmptyState
+          icon="history"
+          title={hiddenCount > 0 ? tr('history.allHiddenTitle') : tr('history.emptyTitle')}
+          description={hiddenCount > 0 ? tr('history.allHiddenDesc') : tr('history.emptyDesc')}
+        />
       </div>
     );
   }
@@ -233,16 +250,20 @@ export const HistoryView: React.FC = () => {
   let idx = 0;
   return (
     <div className="space-y-7 px-6 pt-2 pb-12">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-4">
           {tabs}
           <span className="t-xs t-num" style={{ color: 'var(--ink-3)' }}>
             {tr('history.count', { count: history.length })}
+            {hiddenCount > 0 ? ` · ${tr('history.hiddenCount', { count: hiddenCount })}` : ''}
           </span>
         </div>
-        <Button variant="ghost" size="sm" icon="trash" onClick={clearHistory}>
-          {tr('history.clearHistory')}
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <HomeScopeButton />
+          <Button variant="ghost" size="sm" icon="trash" onClick={clearHistory}>
+            {tr('history.clearHistory')}
+          </Button>
+        </div>
       </div>
       {groups.map((g) => (
         <section key={g.label}>

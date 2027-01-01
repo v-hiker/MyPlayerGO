@@ -144,8 +144,12 @@ export const StatsOverlay: React.FC<{ open: boolean; top: number; left: number; 
 
   if (!open) return null;
   const vp = obj(s['video-params']);
+  const vo = obj(s['video-out-params']);
   const vt = obj(s['video-target-params']);
   const osd = obj(s['osd-dimensions']);
+  const renderW = Math.round(Math.max(0, num(osd.w) - num(osd.ml) - num(osd.mr)));
+  const renderH = Math.round(Math.max(0, num(osd.h) - num(osd.mt) - num(osd.mb)));
+  const hasFilterScale = num(vo.w) > 0 && num(vp.w) > 0 && (num(vo.w) !== num(vp.w) || num(vo.h) !== num(vp.h));
   const ap = obj(s['audio-params']);
   const cache = obj(s['demuxer-cache-state']);
   const drops = num(s['frame-drop-count']);
@@ -198,6 +202,8 @@ export const StatsOverlay: React.FC<{ open: boolean; top: number; left: number; 
       </div>
       <Section title={tr('player.stats.secPicture')}>
         <Row k={tr('player.stats.resolution')} v={num(vp.w) ? `${num(vp.w)} × ${num(vp.h)}${num(osd.w) ? tr('player.stats.windowSize', { w: num(osd.w), h: num(osd.h) }) : ''}` : '—'} />
+        {hasFilterScale && <Row k={tr('player.stats.filterRes')} v={`${num(vo.w)} × ${num(vo.h)}`} />}
+        {renderW > 0 && renderH > 0 && <Row k={tr('player.stats.renderRes')} v={`${renderW} × ${renderH}`} />}
         <Row k={tr('player.stats.codec')} v={codec} />
         <Row k={tr('player.stats.decode')} v={`${hw && hw !== 'no' ? tr('player.stats.hwDecode', { hw }) : tr('player.stats.swDecode')}${pix ? `${sep}${pix}` : ''}`} />
       </Section>
