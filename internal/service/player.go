@@ -1270,7 +1270,16 @@ func (a *AppAPI) SubtitleFonts() []SubtitleFont {
 		if !folder.Enabled {
 			continue
 		}
-		for _, fam := range folder.Families {
+		fams := folder.Families
+		if a.fonts != nil {
+			if indexed, ok := a.fonts.FolderFamilies(folder.ID); ok {
+				fams = indexed
+			}
+		}
+		for _, fam := range fams {
+			if a.fonts != nil && fam != "" {
+				fam = a.fonts.ResolveFamily(fam)
+			}
 			if k := strings.ToLower(fam); fam != "" && !seen[k] {
 				seen[k] = true
 				out = append(out, SubtitleFont{Family: fam, Label: fam})

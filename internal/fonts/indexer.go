@@ -28,8 +28,12 @@ type Indexer struct {
 	stageDir string
 	// normalized font name -> file paths
 	byName map[string][]string
+	// normalized alias -> canonical font family name
+	aliasToFamily map[string]string
 	// folderID -> file paths
 	byFolder map[string][]string
+	// folderID -> sorted canonical font families
+	familiesByFolder map[string][]string
 	// film are the fonts that came with the film playing (AddFilmFonts).
 	film []string
 }
@@ -37,9 +41,11 @@ type Indexer struct {
 func NewIndexer(stageDir string) *Indexer {
 	_ = os.MkdirAll(stageDir, 0o755)
 	return &Indexer{
-		stageDir: stageDir,
-		byName:   make(map[string][]string),
-		byFolder: make(map[string][]string),
+		stageDir:         stageDir,
+		byName:           make(map[string][]string),
+		aliasToFamily:    make(map[string]string),
+		byFolder:         make(map[string][]string),
+		familiesByFolder: make(map[string][]string),
 	}
 }
 
@@ -49,8 +55,22 @@ func normalizeFontName(s string) string {
 	return strings.ToLower(s)
 }
 
-func extractNamesFromSFNT(f *sfnt.Font) []string {
+type parsedFace struct {
+	family string   // canonical family name: TypographicFamily, falling back to Family
+	names  []string // all ASS lookup aliases
+}
+
+func extractFaceFromSFNT(f *sfnt.Font) parsedFace {
 	var buf sfnt.Buffer
+	family := ""
+	for _, id := range []sfnt.NameID{sfnt.NameIDTypographicFamily, sfnt.NameIDFamily} {
+		if v, err := f.Name(&buf, id); err == nil {
+			if v = strings.TrimSpace(v); v != "" {
+				family = v
+				break
+			}
+		}
+	}
 	ids := []sfnt.NameID{
 		sfnt.NameIDFamily,
 		sfnt.NameIDFull,
@@ -58,51 +78,59 @@ func extractNamesFromSFNT(f *sfnt.Font) []string {
 		sfnt.NameIDTypographicFamily,
 	}
 	seen := map[string]struct{}{}
-	var out []string
+	var names []string
 	for _, id := range ids {
 		if v, err := f.Name(&buf, id); err == nil && strings.TrimSpace(v) != "" {
 			v = strings.TrimSpace(v)
 			if _, ok := seen[v]; !ok {
 				seen[v] = struct{}{}
-				out = append(out, v)
+				names = append(names, v)
 			}
 		}
 	}
-	return out
+	if family == "" && len(names) > 0 {
+		family = names[0]
+	}
+	return parsedFace{family: family, names: names}
 }
 
-func parseFontFile(path string) []string {
+func parseFontFaces(path string) []parsedFace {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
 	ext := strings.ToLower(filepath.Ext(path))
-	var names []string
+	var faces []parsedFace
 	if ext == ".ttc" || ext == ".otc" {
 		if col, err := sfnt.ParseCollection(data); err == nil {
 			for i := 0; i < col.NumFonts(); i++ {
 				if f, err := col.Font(i); err == nil {
-					names = append(names, extractNamesFromSFNT(f)...)
+					if face := extractFaceFromSFNT(f); len(face.names) > 0 {
+						faces = append(faces, face)
+					}
 				}
 			}
 		}
 	} else {
 		if f, err := sfnt.Parse(data); err == nil {
-			names = append(names, extractNamesFromSFNT(f)...)
+			if face := extractFaceFromSFNT(f); len(face.names) > 0 {
+				faces = append(faces, face)
+			}
 		}
 	}
 	// Fallback to base file stem if binary parsing yielded nothing
-	if len(names) == 0 {
+	if len(faces) == 0 {
 		stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		if stem != "" {
-			names = append(names, stem)
+			faces = append(faces, parsedFace{family: stem, names: []string{stem}})
 		}
 	}
-	return names
+	return faces
 }
 
-// ScanFolder recursively walks a user directory, extracts real TTF/OTF/TTC font family names,
-// and updates the live font index without requiring OS font installation.
+// ScanFolder recursively walks a user directory, extracts canonical font
+// family names for pickers and full aliases for ASS/libass matching without
+// requiring OS font installation.
 func (idx *Indexer) ScanFolder(folderID, rootPath string) (count int, families []string, err error) {
 	info, err := os.Stat(rootPath)
 	if err != nil || !info.IsDir() {
@@ -112,6 +140,7 @@ func (idx *Indexer) ScanFolder(folderID, rootPath string) (count int, families [
 	famSet := map[string]struct{}{}
 	var files []string
 	localMap := map[string][]string{}
+	localAlias := map[string]string{}
 
 	_ = filepath.WalkDir(rootPath, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
@@ -122,11 +151,22 @@ func (idx *Indexer) ScanFolder(folderID, rootPath string) (count int, families [
 			return nil
 		}
 		files = append(files, p)
-		names := parseFontFile(p)
-		for _, n := range names {
-			famSet[n] = struct{}{}
-			key := normalizeFontName(n)
-			localMap[key] = append(localMap[key], p)
+		for _, face := range parseFontFaces(p) {
+			if face.family != "" {
+				famSet[face.family] = struct{}{}
+			}
+			famKey := normalizeFontName(face.family)
+			for _, n := range face.names {
+				key := normalizeFontName(n)
+				if !slices.Contains(localMap[key], p) {
+					localMap[key] = append(localMap[key], p)
+				}
+				if face.family != "" {
+					if key == famKey || localAlias[key] == "" {
+						localAlias[key] = face.family
+					}
+				}
+			}
 		}
 		return nil
 	})
@@ -138,8 +178,18 @@ func (idx *Indexer) ScanFolder(folderID, rootPath string) (count int, families [
 
 	idx.mu.Lock()
 	idx.byFolder[folderID] = files
+	idx.familiesByFolder[folderID] = slices.Clone(families)
 	for k, v := range localMap {
-		idx.byName[k] = append(idx.byName[k], v...)
+		for _, p := range v {
+			if !slices.Contains(idx.byName[k], p) {
+				idx.byName[k] = append(idx.byName[k], p)
+			}
+		}
+	}
+	for k, fam := range localAlias {
+		if cur := idx.aliasToFamily[k]; cur == "" || (k == normalizeFontName(fam) && k != normalizeFontName(cur)) {
+			idx.aliasToFamily[k] = fam
+		}
 	}
 	idx.mu.Unlock()
 
@@ -150,7 +200,9 @@ func (idx *Indexer) ScanFolder(folderID, rootPath string) (count int, families [
 func (idx *Indexer) RebuildAll(folders []store.FontFolder) {
 	idx.mu.Lock()
 	idx.byName = make(map[string][]string)
+	idx.aliasToFamily = make(map[string]string)
 	idx.byFolder = make(map[string][]string)
+	idx.familiesByFolder = make(map[string][]string)
 	idx.mu.Unlock()
 
 	for _, f := range folders {
@@ -158,6 +210,61 @@ func (idx *Indexer) RebuildAll(folders []store.FontFolder) {
 			_, _, _ = idx.ScanFolder(f.ID, f.Path)
 		}
 	}
+}
+
+// ResolveFamily maps any indexed alias (such as a PostScript or full name)
+// back to the font's canonical family name, or returns the trimmed name as-is.
+func (idx *Indexer) ResolveFamily(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	idx.mu.RLock()
+	fam := idx.aliasToFamily[normalizeFontName(trimmed)]
+	idx.mu.RUnlock()
+	if fam != "" {
+		return fam
+	}
+	return trimmed
+}
+
+// FolderFamilies returns a copy of the canonical font families indexed for folderID.
+func (idx *Indexer) FolderFamilies(folderID string) ([]string, bool) {
+	idx.mu.RLock()
+	fams, ok := idx.familiesByFolder[folderID]
+	if !ok {
+		idx.mu.RUnlock()
+		return nil, false
+	}
+	out := slices.Clone(fams)
+	idx.mu.RUnlock()
+	return out, true
+}
+
+// EnsureFontStaged copies or links the files matching fontName into the active
+// staging folder. added is true when at least one new file was placed there.
+func (idx *Indexer) EnsureFontStaged(fontName string) (stageDir string, added bool) {
+	key := normalizeFontName(fontName)
+	if key == "" {
+		return "", false
+	}
+	idx.mu.RLock()
+	paths := slices.Clone(idx.byName[key])
+	idx.mu.RUnlock()
+	if len(paths) == 0 {
+		return "", false
+	}
+	dir := filepath.Join(idx.stageDir, "active")
+	_ = os.MkdirAll(dir, 0o755)
+	for _, p := range paths {
+		dst := filepath.Join(dir, filepath.Base(p))
+		_, err := os.Stat(dst)
+		existed := err == nil
+		if linkOrCopy(p, dst) == nil && !existed {
+			added = true
+		}
+	}
+	return dir, added
 }
 
 var fnOverrideRe = regexp.MustCompile(`\\fn([^\\}]+)`)
@@ -277,9 +384,10 @@ func (idx *Indexer) DropFilmFonts() {
 
 // StageForVideo prepares a clean flat --sub-fonts-dir folder for MPV.
 //   - If external .ass files exist, it matches exact required fonts and links/copies them.
-//   - If total indexed external fonts <= 250, it also flattens them into the session folder so
+//   - Any extraFonts requested by the caller (e.g. chosen subtitle/fallback font) are always staged.
+//   - If total indexed external fonts <= 300, it also flattens them into the session folder so
 //     even internal MKV-muxed ASS tracks automatically resolve fonts without OS installation.
-func (idx *Indexer) StageForVideo(videoPath string) (stageDir string, matches []FontMatch) {
+func (idx *Indexer) StageForVideo(videoPath string, extraFonts ...string) (stageDir string, matches []FontMatch) {
 	sessionDir := filepath.Join(idx.stageDir, "active")
 	_ = os.RemoveAll(sessionDir)
 	_ = os.MkdirAll(sessionDir, 0o755)
@@ -330,6 +438,14 @@ func (idx *Indexer) StageForVideo(videoPath string) (stageDir string, matches []
 
 	for _, p := range idx.film {
 		stageOne(p)
+	}
+
+	for _, name := range extraFonts {
+		if key := normalizeFontName(name); key != "" {
+			for _, p := range idx.byName[key] {
+				stageOne(p)
+			}
+		}
 	}
 
 	// 2. Also stage flattened font library (up to 300 files) so muxed internal MKV ASS subtitles resolve seamlessly

@@ -455,9 +455,28 @@ func ownLineASS(text string) string {
 // separate lock, so this is safe).
 func (c *Controller) isConvertedLocked(file string) bool { return c.isConverted(file) }
 
+func (c *Controller) normalizedStyle(style store.SubtitleStyleSettings) store.SubtitleStyleSettings {
+	if c.fonts != nil && strings.TrimSpace(style.FontFamily) != "" {
+		style.FontFamily = c.fonts.ResolveFamily(style.FontFamily)
+	}
+	return style
+}
+
 // ApplySubtitleStyle sends a new style: mpv's options for text tracks, the
 // overrides for ASS, and fresh files for converted text subtitles.
 func (c *Controller) ApplySubtitleStyle(style store.SubtitleStyleSettings) error {
+	style = c.normalizedStyle(style)
+	if c.fonts != nil && strings.TrimSpace(style.FontFamily) != "" {
+		if dir, added := c.fonts.EnsureFontStaged(style.FontFamily); added && dir != "" {
+			if cc := c.conn(); cc != nil {
+				// mpv reads the folder again only when its name changes.
+				if raw, err := cc.call(time.Second, "get_property", "sub-fonts-dir"); err == nil && !strings.HasSuffix(rawString(raw), "/") {
+					dir += "/"
+				}
+				_ = c.send("set_property", "sub-fonts-dir", dir)
+			}
+		}
+	}
 	c.mu.Lock()
 	c.subStyle = style
 	tracks := append([]TrackInfo(nil), c.snap.Tracks...)

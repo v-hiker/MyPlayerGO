@@ -109,7 +109,6 @@ func main() {
 	defer cloud.Close()
 
 	fontIndexer := fonts.NewIndexer(filepath.Join(st.DataDir, "font-stage"))
-	go fontIndexer.RebuildAll(st.Snapshot().FontFolders)
 
 	gw, err := vfs.StartGateway(st)
 	if err != nil {
@@ -124,6 +123,7 @@ func main() {
 	standaloneMode := instanceMode || (directFile != "" && st.Snapshot().Settings.StandaloneOnOpen)
 
 	api := service.NewAppAPI(st, fontIndexer, gw, mpvCtrl, standaloneMode)
+	go api.SyncFontIndex()
 	defer api.CloseFrameThumbs()
 	if !instanceMode {
 		cloud.Started = api.TidyDrives

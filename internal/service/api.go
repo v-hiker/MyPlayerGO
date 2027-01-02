@@ -216,6 +216,9 @@ func (a *AppAPI) SaveSettings(s store.SoftwareSettings) error {
 }
 
 func (a *AppAPI) SaveSubtitleDefaults(s store.SubtitleStyleSettings) error {
+	if a.fonts != nil && strings.TrimSpace(s.FontFamily) != "" {
+		s.FontFamily = a.fonts.ResolveFamily(s.FontFamily)
+	}
 	defer a.settingsChanged("")
 	return a.store.Update(func(st *store.State) { st.DefaultSubtitleStyle = s })
 }
@@ -919,12 +922,73 @@ func (a *AppAPI) RescanFontFolder(folderID string) (store.FontFolder, error) {
 	return target, nil
 }
 
+// SyncFontIndex rebuilds the font index from enabled font folders, refreshes
+// stored folder family lists, and migrates any saved subtitle font alias (such
+// as a PostScript name) to its canonical family name.
+func (a *AppAPI) SyncFontIndex() {
+	if a.fonts == nil {
+		return
+	}
+	snap := a.store.Snapshot()
+	a.fonts.RebuildAll(snap.FontFolders)
+
+	folderChanged := false
+	resolvedByID := make(map[string][]string, len(snap.FontFolders))
+	for _, folder := range snap.FontFolders {
+		if !folder.Enabled {
+			continue
+		}
+		if fams, ok := a.fonts.FolderFamilies(folder.ID); ok {
+			resolvedByID[folder.ID] = fams
+			if !slices.Equal(folder.Families, fams) {
+				folderChanged = true
+			}
+		}
+	}
+
+	curFont := snap.DefaultSubtitleStyle.FontFamily
+	fontChanged := curFont != "" && a.fonts.ResolveFamily(curFont) != curFont
+	if !folderChanged && !fontChanged {
+		return
+	}
+
+	migratedFont := false
+	_ = a.store.Update(func(st *store.State) {
+		for i := range st.FontFolders {
+			if fams, ok := resolvedByID[st.FontFolders[i].ID]; ok {
+				if fams == nil {
+					fams = []string{}
+				}
+				st.FontFolders[i].Families = slices.Clone(fams)
+			}
+		}
+		if cur := st.DefaultSubtitleStyle.FontFamily; cur != "" {
+			if next := a.fonts.ResolveFamily(cur); next != cur {
+				st.DefaultSubtitleStyle.FontFamily = next
+				migratedFont = true
+			}
+		}
+	})
+
+	if migratedFont {
+		next := a.store.Snapshot()
+		if a.mpv != nil && a.mpv.IsRunning() {
+			_ = a.mpv.ApplySubtitleStyle(next.DefaultSubtitleStyle)
+		}
+		pd := PlayerDefaults{DefaultSubtitleStyle: next.DefaultSubtitleStyle, DefaultHdrMap: next.DefaultHdrMap}
+		for _, w := range a.playerWindows() {
+			_ = PlayerDefaultsEvent.Emit(w, pd)
+		}
+		a.settingsChanged("")
+	}
+}
+
 func (a *AppAPI) SaveFontFolders(folders []store.FontFolder) error {
 	for i := range folders {
 		folders[i].Path = expandUserPath(folders[i].Path)
 	}
 	err := a.store.Update(func(st *store.State) { st.FontFolders = folders })
-	go a.fonts.RebuildAll(folders)
+	go a.SyncFontIndex()
 	return err
 }
 
@@ -1065,7 +1129,7 @@ func (a *AppAPI) ImportConfig() (BackendStatePayload, error) {
 	a.importIptvConfig(raw)
 	useSettings(imported.Settings)
 	a.emitPlayerPrefs()
-	go a.fonts.RebuildAll(imported.FontFolders)
+	go a.SyncFontIndex()
 	return a.GetState(), nil
 }
 

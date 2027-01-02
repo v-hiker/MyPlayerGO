@@ -779,7 +779,8 @@ func (c *Controller) Launch(req PlayRequest, wid uintptr) (LiveSnapshot, error) 
 	seq := c.sessionSeq.Add(1)
 	pipe, cleanup := ipcAddress("mpv", seq)
 	c.fonts.DropFilmFonts()
-	stageDir, matches := c.fonts.StageForVideo(req.Path)
+	subStyle := c.normalizedStyle(st.DefaultSubtitleStyle)
+	stageDir, matches := c.fonts.StageForVideo(req.Path, subStyle.FontFamily, st.Settings.FallbackFont)
 
 	loopOpt := loopValue(st.Settings.EndAction)
 	if req.BlurayMenu {
@@ -825,7 +826,7 @@ func (c *Controller) Launch(req PlayRequest, wid uintptr) (LiveSnapshot, error) 
 	}
 	args = append(args, audioOutArgs(st.Settings)...)
 	args = append(args, NoMediaControls()...)
-	args = append(args, subtitleArgs(st.DefaultSubtitleStyle, st.Settings.FallbackFont)...)
+	args = append(args, subtitleArgs(subStyle, st.Settings.FallbackFont)...)
 	// A disc's menu: a still screen (a language choice) ends its title, and
 	// keep-open's pause at the end would still hold the disc after the next
 	// pick (its menu then never draws).
@@ -1021,7 +1022,7 @@ func (c *Controller) Launch(req PlayRequest, wid uintptr) (LiveSnapshot, error) 
 	c.resetVrForNewFileLocked()
 	c.vr.loading, c.vr.entry, c.vr.started = false, 0, 0
 	c.islandBlur = false
-	c.subStyle = st.DefaultSubtitleStyle
+	c.subStyle = subStyle
 	c.subFont = st.Settings.FallbackFont
 	fallbackFont.Store(c.subFont)
 	c.hdr = st.DefaultHdrMap
@@ -1279,7 +1280,13 @@ func (c *Controller) loadInto(req PlayRequest) error {
 	}
 	_, _ = cc.call(time.Second, "set_property", "chapters-file", req.ChaptersFile)
 	c.fonts.DropFilmFonts()
-	stageDir, matches := c.fonts.StageForVideo(req.Path)
+	c.mu.Lock()
+	curFont, fbFont := c.subStyle.FontFamily, c.subFont
+	c.mu.Unlock()
+	if curFont == "" && c.store != nil {
+		curFont = c.normalizedStyle(c.store.Snapshot().DefaultSubtitleStyle).FontFamily
+	}
+	stageDir, matches := c.fonts.StageForVideo(req.Path, curFont, fbFont)
 	if stageDir != "" {
 		_, _ = cc.call(time.Second, "set_property", "sub-fonts-dir", stageDir)
 	}
@@ -2230,7 +2237,10 @@ func (c *Controller) AddSubtitle(subPath string) error { return c.AddSubtitleAs(
 func (c *Controller) AddSubtitleAs(subPath, lang string, show bool) error {
 	ext := strings.ToLower(filepath.Ext(subPath))
 	if ext == ".ass" || ext == ".ssa" {
-		if dir, matches := c.fonts.StageForVideo(subPath); len(matches) > 0 {
+		c.mu.Lock()
+		curFont, fbFont := c.subStyle.FontFamily, c.subFont
+		c.mu.Unlock()
+		if dir, matches := c.fonts.StageForVideo(subPath, curFont, fbFont); len(matches) > 0 {
 			c.mu.Lock()
 			c.snap.MatchedFonts = matches
 			c.dirty = true
