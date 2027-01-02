@@ -53,9 +53,16 @@ export const DanmakuLayer: React.FC<{ ctl: PlayerController; top?: number; botto
     document.documentElement.setAttribute('data-dm', '');
     return () => document.documentElement.removeAttribute('data-dm');
   }, [show]);
+  useEffect(() => {
+    if (!show) return;
+    return ctl.clock.subscribe(() => {
+      const c = clockState(ctl.clock);
+      engine.current?.tick(c.now - offset.current, c.running, c.rate, c.jumpSeq);
+    });
+  }, [ctl.clock, show]);
   useTicker(() => {
     const c = clockState(ctl.clock);
-    engine.current?.tick(c.now - offset.current, c.running, c.rate);
+    engine.current?.tick(c.now - offset.current, c.running, c.rate, c.jumpSeq);
   }, show);
 
   // The corner the title takes. Kept until the comments are back in it, then

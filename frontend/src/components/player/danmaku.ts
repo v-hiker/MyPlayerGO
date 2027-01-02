@@ -106,6 +106,8 @@ export class DanmakuEngine {
   private last = -1;
   private running = false;
   private rate = 1;
+  private appliedRate = 1;
+  private jumpSeq = -1;
   private style: Required<DanmakuStyle> = { ...DANMAKU_DEFAULTS, hideScroll: false, hideTop: false, hideBottom: false, words: [] };
   private w = 0;
   private h = 0;
@@ -174,33 +176,79 @@ export class DanmakuEngine {
     return CROSS / (this.style.speed / 100);
   }
 
-  /** Called four times a second: now is the film's time less the offset. */
-  tick(now: number, running: boolean, rate: number) {
+  /** Called on clock changes and four times a second: now is the film's time less the offset. */
+  tick(now: number, running: boolean, rate: number, jumpSeq?: number) {
     if (this.w < 40 || this.h < 40) {
       this.resize();
       if (this.w < 40 || this.h < 40) return;
     }
-    const jumped = this.last < 0 || now < this.last - 0.4 || now > this.last + 2 + rate;
+    const seqChanged = jumpSeq !== undefined && this.jumpSeq >= 0 && jumpSeq !== this.jumpSeq;
+    const jumped = this.last < 0 || seqChanged || now < this.last - 1.5 || now > this.last + 2 + Math.max(rate, this.rate);
+    if (jumpSeq !== undefined) this.jumpSeq = jumpSeq;
     if (jumped) {
       this.reset();
       // Those already on their way come too, where they would be by now.
       this.next = this.find(now - this.cross);
-    }
-    this.last = now;
-    if (running !== this.running || rate !== this.rate || jumped) {
       this.running = running;
       this.rate = rate;
-      for (const l of this.live) this.pace(l);
+      this.appliedRate = rate;
     }
-    // One of them tells whether they left the film's clock.
+    let driftMs = 0;
+    let hardResync = false;
+    let targetRate = rate;
+    if (!jumped) {
+      const sampled = this.sampleDrift(now);
+      if (sampled !== null) {
+        driftMs = sampled;
+        if (Math.abs(driftMs) > 1500) {
+          hardResync = true;
+          for (const x of this.live) x.anim.currentTime = (now - x.t) * 1000;
+          driftMs = 0;
+          targetRate = rate;
+        } else if (running) {
+          const wasAdjusting = Math.abs(this.appliedRate - rate) > 0.015;
+          if (Math.abs(driftMs) > (wasAdjusting ? 20 : 45)) {
+            const factor = Math.max(0.75, Math.min(1.35, 1 + (driftMs / 1000) * 0.65));
+            targetRate = rate * factor;
+          }
+        }
+      }
+    }
+    const runningChanged = !jumped && running !== this.running;
+    const rateChanged = !jumped && (hardResync || Math.abs(targetRate - this.appliedRate) > 0.015 || (targetRate === rate && this.appliedRate !== rate));
+    this.last = now;
+    this.running = running;
+    this.rate = rate;
+    if (runningChanged || rateChanged) {
+      this.appliedRate = targetRate;
+      for (const l of this.live) {
+        if (rateChanged) this.setAnimRate(l.anim, targetRate);
+        if (runningChanged) {
+          if (running) l.anim.play();
+          else l.anim.pause();
+        }
+      }
+    }
+    const visualNow = !jumped && this.live.size > 0 ? now - driftMs / 1000 : now;
+    const until = visualNow + AHEAD * Math.max(1, rate);
+    while (this.next < this.list.length && this.list[this.next].t <= until) this.put(this.list[this.next++], visualNow);
+  }
+
+  private sampleDrift(now: number): number | null {
+    let fallback: number | null = null;
     for (const l of this.live) {
-      const at = Number(l.anim.currentTime ?? 0);
-      const want = (now - l.t) * 1000;
-      if (Math.abs(at - want) > 180) for (const x of this.live) x.anim.currentTime = (now - x.t) * 1000;
-      break;
+      if (l.anim.currentTime == null) continue;
+      const at = Number(l.anim.currentTime);
+      const drift = (now - l.t) * 1000 - at;
+      if (at >= 0) return drift;
+      if (fallback === null) fallback = drift;
     }
-    const until = now + AHEAD * Math.max(1, rate);
-    while (this.next < this.list.length && this.list[this.next].t <= until) this.put(this.list[this.next++], now);
+    return fallback;
+  }
+
+  private setAnimRate(anim: Animation, rate: number) {
+    if (typeof anim.updatePlaybackRate === 'function') anim.updatePlaybackRate(rate);
+    else anim.playbackRate = rate;
   }
 
   private find(t: number): number {
@@ -212,12 +260,6 @@ export class DanmakuEngine {
       else hi = mid;
     }
     return lo;
-  }
-
-  private pace(l: Live) {
-    l.anim.playbackRate = this.rate;
-    if (this.running) l.anim.play();
-    else l.anim.pause();
   }
 
   private put(c: DanmakuComment, now: number) {
@@ -278,8 +320,9 @@ export class DanmakuEngine {
       el.remove();
     };
     this.live.add(l);
-    this.pace(l);
+    anim.playbackRate = this.appliedRate;
     anim.currentTime = (now - c.t) * 1000;
+    if (!this.running) anim.pause();
   }
 
   /** How many are up (tests). */
@@ -293,6 +336,6 @@ export class DanmakuEngine {
 }
 
 /** The clock's rate as the comments run: 0 while it stands. */
-export function clockState(c: PlaybackClock): { now: number; running: boolean; rate: number } {
-  return { now: c.now(), running: c.running, rate: c.rate || 1 };
+export function clockState(c: PlaybackClock): { now: number; running: boolean; rate: number; jumpSeq: number } {
+  return { now: c.now(), running: c.running, rate: c.rate || 1, jumpSeq: c.jumpSeq };
 }
