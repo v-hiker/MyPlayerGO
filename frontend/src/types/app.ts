@@ -1073,6 +1073,7 @@ export interface SoftwareSettings {
   rememberSpeed?: boolean;
   fallbackFont: string;
   cacheSizeMb: number;
+  cacheSecs?: number;
   prefetchThreads: number;
   scraperSource: 'TMDB' | 'Bangumi' | 'TMDB + Bangumi';
   writeNfo: boolean;

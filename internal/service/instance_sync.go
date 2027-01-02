@@ -130,6 +130,9 @@ func (a *AppAPI) applySettingsPatch(origin string, p settingsPatch) error {
 	if (s.EndAction != prev.EndAction || s.AutoNext != prev.AutoNext || s.MusicShuffle != prev.MusicShuffle || s.MusicRepeat != prev.MusicRepeat) && a.mpv.IsRunning() {
 		a.playlistSettings()
 	}
+	if (s.CacheSizeMb != prev.CacheSizeMb || s.CacheSecs != prev.CacheSecs) && a.mpv.IsRunning() {
+		a.mpv.ApplyCache(s.CacheSizeMb, s.CacheSecs)
+	}
 	a.updatePrefsChanged(prev, s)
 	SettingsChangedEvent.Broadcast(a.settingsState())
 	a.settingsChanged(origin)
@@ -161,8 +164,12 @@ func (a *AppAPI) playerSetting() {
 // player).
 func (a *AppAPI) settingsReload() {
 	a.store.Reload()
-	useSettings(a.store.Snapshot().Settings)
+	s := a.store.Snapshot().Settings
+	useSettings(s)
 	a.emitPlayerPrefs()
+	if a.mpv.IsRunning() {
+		a.mpv.ApplyCache(s.CacheSizeMb, s.CacheSecs)
+	}
 	SettingsChangedEvent.Broadcast(a.settingsState())
 }
 

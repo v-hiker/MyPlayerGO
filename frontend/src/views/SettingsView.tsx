@@ -2732,6 +2732,27 @@ export const SettingsView: React.FC = () => {
                 control={<Slider ariaLabel={tr('settings.library.cacheSizeLabel')} min={128} max={2048} step={128} value={settings.cacheSizeMb} onChange={(cacheSizeMb) => updateSettings({ cacheSizeMb })} className="w-[160px]" />}
               />
               <SettingRow
+                icon="timer"
+                label={tr('settings.library.cacheSecsLabel')}
+                description={tr('settings.library.cacheSecsDesc')}
+                control={
+                  <Select<string>
+                    ariaLabel={tr('settings.library.cacheSecsLabel')}
+                    width={180}
+                    value={String(settings.cacheSecs ?? 60)}
+                    onChange={(v) => updateSettings({ cacheSecs: Number(v) })}
+                    options={[
+                      { value: '15', label: tr('settings.library.cacheSecsSec', { sec: 15 }) },
+                      { value: '30', label: tr('settings.library.cacheSecsSec', { sec: 30 }) },
+                      { value: '60', label: tr('settings.library.cacheSecsSec', { sec: 60 }), hint: tr('settings.library.cacheSecsDefault') },
+                      { value: '120', label: tr('settings.library.cacheSecsMin', { min: 2 }) },
+                      { value: '300', label: tr('settings.library.cacheSecsMin', { min: 5 }) },
+                      { value: '-1', label: tr('settings.library.cacheSecsUnlimited') },
+                    ]}
+                  />
+                }
+              />
+              <SettingRow
                 icon="gauge"
                 label={tr('settings.library.smbPrefetchLabel')}
                 meta={tr('settings.library.smbPrefetchMeta', { count: settings.prefetchThreads })}

@@ -47,7 +47,7 @@ func changedState() State {
 	s.Language, s.HomeStyle, s.CloseToTray = "en-US", "media", false
 	s.SeekForwardSec, s.HwdecMode, s.EndAction, s.SkipAutoIntro, s.ScreenshotFolder = 30, "software", "close", true, `D:\shots`
 	s.FallbackFont = "SimHei"
-	s.ScrapeProviders, s.SearchExclude, s.CacheSizeMb, s.ScrapeAuto = []string{"bangumi"}, []string{"Extras"}, 2048, false
+	s.ScrapeProviders, s.SearchExclude, s.CacheSizeMb, s.CacheSecs, s.ScrapeAuto = []string{"bangumi"}, []string{"Extras"}, 2048, 300, false
 	s.BlurayMenuEnabled = true
 	s.DownloadDir, s.DownloadConcurrency, s.DownloadDeleteWatched = `D:\dl`, 3, true
 	s.TmdbKey, s.FileAssociation, s.AccountEnabled, s.JavaHomePath, s.HiddenTips = "secret-key", true, true, `C:\jdk`, []string{"tip"}
@@ -119,7 +119,7 @@ func TestResetScopes(t *testing.T) {
 		},
 		"library": func(t *testing.T, st State) {
 			s := st.Settings
-			if !reflect.DeepEqual(s.ScrapeProviders, DefaultScrapeProviders) || len(s.SearchExclude) != 0 || s.CacheSizeMb != 512 || !s.ScrapeAuto {
+			if !reflect.DeepEqual(s.ScrapeProviders, DefaultScrapeProviders) || len(s.SearchExclude) != 0 || s.CacheSizeMb != 512 || s.CacheSecs != DefaultCacheSecs || !s.ScrapeAuto {
 				t.Errorf("library not reset: %+v", s)
 			}
 			if s.DownloadDir != "" || s.DownloadConcurrency != 0 || s.DownloadDeleteWatched {
@@ -145,7 +145,7 @@ func TestResetScopes(t *testing.T) {
 		},
 		"app": func(t *testing.T, st State) {
 			s := st.Settings
-			if s.Theme != def.Settings.Theme || s.Language != "zh-CN" || s.CacheSizeMb != 512 || !reflect.DeepEqual(s.ScrapeProviders, DefaultScrapeProviders) {
+			if s.Theme != def.Settings.Theme || s.Language != "zh-CN" || s.CacheSizeMb != 512 || s.CacheSecs != DefaultCacheSecs || !reflect.DeepEqual(s.ScrapeProviders, DefaultScrapeProviders) {
 				t.Errorf("app not reset: %+v", s)
 			}
 			if s.HwdecMode != "software" || st.DefaultSubtitleStyle.FontSize != 60 || st.DefaultHdrMap.ToneMode != "bright" {
@@ -181,5 +181,27 @@ func TestResetScopes(t *testing.T) {
 	st := changedState()
 	if err := ResetSettings(&st, "nope"); err == nil {
 		t.Errorf("unknown scope accepted")
+	}
+}
+
+func TestCacheSecsMigrationAndDefault(t *testing.T) {
+	if def := DefaultState(); def.Settings.CacheSecs != DefaultCacheSecs {
+		t.Fatalf("default CacheSecs = %d, want %d", def.Settings.CacheSecs, DefaultCacheSecs)
+	}
+	for _, invalid := range []int{0, -2, 7, 999} {
+		st := DefaultState()
+		st.Settings.CacheSecs = invalid
+		migrateState(&st)
+		if st.Settings.CacheSecs != DefaultCacheSecs {
+			t.Errorf("invalid CacheSecs %d migrated to %d, want %d", invalid, st.Settings.CacheSecs, DefaultCacheSecs)
+		}
+	}
+	for _, valid := range CacheSecChoices {
+		st := DefaultState()
+		st.Settings.CacheSecs = valid
+		migrateState(&st)
+		if st.Settings.CacheSecs != valid {
+			t.Errorf("valid CacheSecs %d changed to %d", valid, st.Settings.CacheSecs)
+		}
 	}
 }

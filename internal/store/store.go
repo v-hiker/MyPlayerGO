@@ -327,6 +327,7 @@ type SoftwareSettings struct {
 	RememberProgress bool   `json:"rememberProgress"`
 	FallbackFont     string `json:"fallbackFont"`
 	CacheSizeMb      int    `json:"cacheSizeMb"`
+	CacheSecs        int    `json:"cacheSecs"`
 	PrefetchThreads  int    `json:"prefetchThreads"`
 	ScraperSource    string `json:"scraperSource"`
 	// WriteNfo never did anything, yet every state holds it switched on:
@@ -689,6 +690,12 @@ var FullscreenHideChoices = []string{"never", "1", "2", "3", "5", "edge"}
 
 const DefaultFullscreenHideChrome = "3"
 
+// CacheSecChoices are the 预读缓存时长 choices in seconds (-1 = unlimited);
+// DefaultCacheSecs is the default.
+var CacheSecChoices = []int{15, 30, 60, 120, 300, -1}
+
+const DefaultCacheSecs = 60
+
 // DefaultScrapeProviders is every source, in the default order.
 var DefaultScrapeProviders = []string{"tmdb", "bangumi", "tvmaze", "itunes"}
 
@@ -877,6 +884,7 @@ func DefaultState() State {
 			RememberProgress:    true,
 			FallbackFont:        defaultFallbackFont(),
 			CacheSizeMb:         512,
+			CacheSecs:           DefaultCacheSecs,
 			PrefetchThreads:     8,
 			ScraperSource:       "TMDB + Bangumi",
 			WriteNfo:            true,
@@ -1179,6 +1187,9 @@ func migrateState(st *State) {
 	}
 	if !slices.Contains(FullscreenHideChoices, st.Settings.FullscreenHideChrome) {
 		st.Settings.FullscreenHideChrome = DefaultFullscreenHideChrome
+	}
+	if !slices.Contains(CacheSecChoices, st.Settings.CacheSecs) {
+		st.Settings.CacheSecs = DefaultCacheSecs
 	}
 	if st.DefaultSubtitleStyle.BackgroundOpacity <= 0 {
 		st.DefaultSubtitleStyle.BackgroundOpacity = 60

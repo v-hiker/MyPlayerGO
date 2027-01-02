@@ -57,11 +57,13 @@ export const MSPosterCard: React.FC<{ item: MSItem; index?: number; subtitle?: s
   const { item, open, play, onContextMenu, toggleFav } = useCard(raw);
   const tr = useT();
   const isFolder = item.type === 'Folder';
+  const [brokenUrl, setBrokenUrl] = React.useState('');
+  const posterUrl = item.posterUrl && item.posterUrl !== brokenUrl ? item.posterUrl : '';
   return (
     <div className="media-card anim-item group" data-folder={isFolder ? 'true' : undefined} style={{ '--i': Math.min(index, 12) } as React.CSSProperties} onContextMenu={onContextMenu}>
       <div role="button" tabIndex={0} aria-label={tr('detail.viewDetailAria', { title: item.name })} onClick={open} onKeyDown={(e) => e.key === 'Enter' && open()} className="media-frame relative aspect-[2/3] w-full overflow-hidden">
-        {item.posterUrl ? (
-          <img src={item.posterUrl} alt="" draggable={false} loading="lazy" decoding="async" className="media-art h-full w-full object-cover" />
+        {posterUrl ? (
+          <img src={posterUrl} alt="" draggable={false} loading="lazy" decoding="async" onError={() => setBrokenUrl(posterUrl)} className="media-art h-full w-full object-cover" />
         ) : isFolder ? (
           <div className="poster-art media-art relative flex h-full w-full flex-col items-center justify-center overflow-hidden" aria-hidden="true">
             <span className="poster-mark">
@@ -73,7 +75,7 @@ export const MSPosterCard: React.FC<{ item: MSItem; index?: number; subtitle?: s
         )}
         <HoverClip item={item.media} />
         <div className="media-scrim pointer-events-none absolute inset-0" />
-        {isFolder && item.posterUrl && (
+        {isFolder && posterUrl && (
           <span
             className="pointer-events-none absolute bottom-2 left-2 flex h-6 w-6 items-center justify-center rounded-full"
             style={{ background: 'rgba(12, 13, 16, 0.62)', backdropFilter: 'blur(10px)', boxShadow: 'inset 0 0 0 0.5px rgba(255, 255, 255, 0.2)' }}

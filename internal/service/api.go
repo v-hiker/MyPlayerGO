@@ -191,6 +191,9 @@ func (a *AppAPI) SaveSettings(s store.SoftwareSettings) error {
 	prev := a.store.Snapshot().Settings
 	s.ScreenshotFolder = expandUserPath(s.ScreenshotFolder)
 	s.DownloadDir = expandUserPath(s.DownloadDir)
+	if !slices.Contains(store.CacheSecChoices, s.CacheSecs) {
+		s.CacheSecs = store.DefaultCacheSecs
+	}
 	if runtime.GOOS == "windows" && s.FileAssociation != prev.FileAssociation {
 		if exe, err := os.Executable(); err == nil {
 			if err := winx.SetFileAssociation(s.FileAssociation, exe); err != nil {
@@ -209,6 +212,9 @@ func (a *AppAPI) SaveSettings(s store.SoftwareSettings) error {
 	a.emitPlayerPrefs()
 	if (s.EndAction != prev.EndAction || s.AutoNext != prev.AutoNext || s.MusicShuffle != prev.MusicShuffle || s.MusicRepeat != prev.MusicRepeat) && a.mpv.IsRunning() {
 		a.playlistSettings()
+	}
+	if (s.CacheSizeMb != prev.CacheSizeMb || s.CacheSecs != prev.CacheSecs) && a.mpv.IsRunning() {
+		a.mpv.ApplyCache(s.CacheSizeMb, s.CacheSecs)
 	}
 	a.updatePrefsChanged(prev, a.store.Snapshot().Settings)
 	a.settingsChanged("")

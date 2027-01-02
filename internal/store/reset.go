@@ -26,7 +26,7 @@ var resetScopes = map[string][]string{
 	},
 	"fonts": {"fallbackFont"},
 	"library": {
-		"frameThumbs", "cacheSizeMb", "prefetchThreads", "proxyMode",
+		"frameThumbs", "cacheSizeMb", "cacheSecs", "prefetchThreads", "proxyMode",
 		"scrapeEnabled", "scrapeAuto", "scrapeNfoOnline", "showScrapedTitle", "blurAdult", "scrapeProviders", "scrapeLanguage", "scrapeRegion", "tmdbApiUrl", "tmdbImageUrl", "bangumiApiUrl", "bangumiImageUrl", "scraperSource", "writeNfo", "saveNfo",
 		"searchIndexOff", "searchExclude", "searchOnlineOff", "searchHistoryOff", "searchPlayedOff",
 		"downloadDir", "downloadConcurrency", "downloadLimitMBps", "downloadKeepWhilePlaying", "downloadDeleteWatched",

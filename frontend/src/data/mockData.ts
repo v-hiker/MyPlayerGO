@@ -286,6 +286,7 @@ export const INITIAL_SOFTWARE_SETTINGS: SoftwareSettings = {
   rememberProgress: true,
   fallbackFont: '思源黑体 CN Medium',
   cacheSizeMb: 512,
+  cacheSecs: 60,
   prefetchThreads: 8,
   scraperSource: 'TMDB + Bangumi',
   writeNfo: true,

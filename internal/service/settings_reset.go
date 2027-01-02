@@ -41,6 +41,9 @@ func (a *AppAPI) SettingsReset(scope string) (BackendStatePayload, error) {
 	a.nfoSync()
 	if a.mpv.IsRunning() {
 		a.playlistSettings()
+		if next.Settings.CacheSizeMb != prev.Settings.CacheSizeMb || next.Settings.CacheSecs != prev.Settings.CacheSecs {
+			a.mpv.ApplyCache(next.Settings.CacheSizeMb, next.Settings.CacheSecs)
+		}
 		if next.DefaultSubtitleStyle != prev.DefaultSubtitleStyle {
 			_ = a.mpv.ApplySubtitleStyle(next.DefaultSubtitleStyle)
 		}

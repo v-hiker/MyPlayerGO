@@ -1121,6 +1121,7 @@ var agentSettings = []agentSetting{
 	{Key: "screenshotFormat", Type: "string", Enum: []string{"png", "jpg", "jxr", "avif"}},
 	{Key: "frameThumbs", Type: "string", Enum: []string{"auto", "on", "off"}},
 	{Key: "cacheSizeMb", Type: "int", Min: 64, Max: 4096},
+	{Key: "cacheSecs", Type: "int", Min: -1, Max: 300, Enum: []string{"-1", "15", "30", "60", "120", "300"}},
 	{Key: "prefetchThreads", Type: "int", Min: 2, Max: 16},
 	{Key: "scrapeEnabled", Type: "bool"},
 	{Key: "scrapeAuto", Type: "bool"},

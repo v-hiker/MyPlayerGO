@@ -191,6 +191,12 @@ func msConvert(srv store.MountServer, gw string, s mbSession, r msRaw) MSItem {
 		m.PosterURL = mbImage(srv, gw, s, it.ID, "Primary", it.ImageTags.Primary)
 	} else if r.SeriesPrimary != "" && r.SeriesID != "" {
 		m.PosterURL = mbImage(srv, gw, s, r.SeriesID, "Primary", r.SeriesPrimary)
+	} else if it.Type == "Folder" {
+		if it.ImageTags.Thumb != "" {
+			m.PosterURL = mbImage(srv, gw, s, it.ID, "Thumb", it.ImageTags.Thumb) + "&w=640"
+		} else if len(it.BackdropImageTags) > 0 {
+			m.PosterURL = mbImage(srv, gw, s, it.ID, "Backdrop", it.BackdropImageTags[0]) + "&w=640"
+		}
 	}
 	switch {
 	case len(it.BackdropImageTags) > 0:
@@ -1059,11 +1065,158 @@ func MediaServerItems(srv store.MountServer, gw string, mq MSQuery) (MSPage, err
 		if srv.Protocol == "Emby" && slices.Contains(mq.Filters, "favorite") {
 			items, total = onlyFavorites(items, total)
 		}
+		if !mq.Recursive {
+			msFillFolderCovers(srv, gw, s, items)
+		}
 		page = MSPage{Items: items, Total: total}
 		return nil
 	})
 	page.Items = nonNil(page.Items)
 	return page, err
+}
+
+type msFolderCoverEntry struct {
+	itemID string
+	kind   string // "Primary", "Thumb", "Backdrop"
+	tag    string
+	adult  bool
+	at     time.Time
+}
+
+const (
+	msFolderCoverHitTTL  = 10 * time.Minute
+	msFolderCoverMissTTL = 2 * time.Minute
+	msFolderCoverMaxSize = 2000
+	msFolderCoverBatchTO = 5 * time.Second
+	msFolderCoverReqTO   = 2500 * time.Millisecond
+)
+
+var (
+	msFolderCoverMu    sync.Mutex
+	msFolderCoverCache = map[string]msFolderCoverEntry{}
+)
+
+func msFolderCoverURL(srv store.MountServer, gw string, s mbSession, e msFolderCoverEntry) string {
+	if e.itemID == "" {
+		return ""
+	}
+	u := mbImage(srv, gw, s, e.itemID, e.kind, e.tag)
+	if e.kind != "Primary" {
+		u += "&w=640"
+	}
+	if e.adult {
+		MarkAdult(&u)
+	}
+	return u
+}
+
+func pickFolderCover(raws []msRaw) msFolderCoverEntry {
+	for _, r := range raws {
+		if r.Type == "Episode" && r.SeriesPrimary != "" && r.SeriesID != "" {
+			return msFolderCoverEntry{itemID: r.SeriesID, kind: "Primary", tag: r.SeriesPrimary, adult: AdultRating(r.OfficialRating)}
+		}
+		if r.Type != "Episode" && r.ImageTags.Primary != "" {
+			return msFolderCoverEntry{itemID: r.ID, kind: "Primary", tag: r.ImageTags.Primary, adult: AdultRating(r.OfficialRating)}
+		}
+	}
+	for _, r := range raws {
+		if r.ImageTags.Primary != "" {
+			return msFolderCoverEntry{itemID: r.ID, kind: "Primary", tag: r.ImageTags.Primary, adult: AdultRating(r.OfficialRating)}
+		}
+		if r.SeriesPrimary != "" && r.SeriesID != "" {
+			return msFolderCoverEntry{itemID: r.SeriesID, kind: "Primary", tag: r.SeriesPrimary, adult: AdultRating(r.OfficialRating)}
+		}
+	}
+	for _, r := range raws {
+		if r.ImageTags.Thumb != "" {
+			return msFolderCoverEntry{itemID: r.ID, kind: "Thumb", tag: r.ImageTags.Thumb, adult: AdultRating(r.OfficialRating)}
+		}
+	}
+	for _, r := range raws {
+		if len(r.BackdropImageTags) > 0 {
+			return msFolderCoverEntry{itemID: r.ID, kind: "Backdrop", tag: r.BackdropImageTags[0], adult: AdultRating(r.OfficialRating)}
+		}
+	}
+	return msFolderCoverEntry{}
+}
+
+func msFillFolderCovers(srv store.MountServer, gw string, s mbSession, items []MSItem) {
+	var todo []int
+	now := time.Now()
+	msFolderCoverMu.Lock()
+	for i := range items {
+		if items[i].Type != "Folder" || items[i].PosterURL != "" {
+			continue
+		}
+		key := srv.ID + "|" + items[i].ID
+		if e, ok := msFolderCoverCache[key]; ok {
+			ttl := msFolderCoverMissTTL
+			if e.itemID != "" {
+				ttl = msFolderCoverHitTTL
+			}
+			if now.Sub(e.at) < ttl {
+				if e.itemID != "" {
+					items[i].PosterURL = msFolderCoverURL(srv, gw, s, e)
+				}
+				continue
+			}
+		}
+		todo = append(todo, i)
+	}
+	msFolderCoverMu.Unlock()
+	if len(todo) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), msFolderCoverBatchTO)
+	defer cancel()
+	eachAtOnce(len(todo), func(k int) {
+		if ctx.Err() != nil {
+			return
+		}
+		idx := todo[k]
+		folderID := items[idx].ID
+		q := url.Values{}
+		q.Set("ParentId", folderID)
+		q.Set("Recursive", "true")
+		q.Set("IncludeItemTypes", "Movie,Series,Video,MusicVideo,Episode,MusicAlbum,Audio,Photo,BoxSet")
+		q.Set("SortBy", "DateCreated,SortName")
+		q.Set("SortOrder", "Descending")
+		q.Set("Fields", "OfficialRating,SeriesPrimaryImage")
+		q.Set("EnableImageTypes", "Primary,Thumb,Backdrop")
+		q.Set("ImageTypeLimit", "1")
+		q.Set("Limit", "6")
+		reqCtx, reqCancel := context.WithTimeout(ctx, msFolderCoverReqTO)
+		defer reqCancel()
+		var resp struct {
+			Items []msRaw `json:"Items"`
+		}
+		if err := mbGetJSONCtx(reqCtx, srv, s, fmt.Sprintf("%s/Users/%s/Items?%s", mbBase(srv), s.userID, q.Encode()), &resp); err != nil {
+			return
+		}
+		entry := pickFolderCover(resp.Items)
+		entry.at = time.Now()
+		msFolderCoverMu.Lock()
+		if len(msFolderCoverCache) >= msFolderCoverMaxSize {
+			cutoff := entry.at
+			for ck, cv := range msFolderCoverCache {
+				ttl := msFolderCoverMissTTL
+				if cv.itemID != "" {
+					ttl = msFolderCoverHitTTL
+				}
+				if cutoff.Sub(cv.at) >= ttl {
+					delete(msFolderCoverCache, ck)
+				}
+			}
+			if len(msFolderCoverCache) >= msFolderCoverMaxSize {
+				clear(msFolderCoverCache)
+			}
+		}
+		msFolderCoverCache[srv.ID+"|"+folderID] = entry
+		msFolderCoverMu.Unlock()
+		if entry.itemID != "" {
+			items[idx].PosterURL = msFolderCoverURL(srv, gw, s, entry)
+		}
+	})
 }
 
 // MediaServerItem is one item with everything its page shows.

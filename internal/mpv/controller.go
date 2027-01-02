@@ -814,6 +814,7 @@ func (c *Controller) Launch(req PlayRequest, wid uintptr) (LiveSnapshot, error) 
 		"--input-ipc-server="+pipe,
 		"--title=MyPlayerGO",
 		fmt.Sprintf("--demuxer-max-bytes=%dMiB", max(64, st.Settings.CacheSizeMb)),
+		fmt.Sprintf("--cache-secs=%d", mpvCacheSecs(st.Settings.CacheSecs)),
 		"--cache=yes",
 		"--volume-max=150",
 		fmt.Sprintf("--volume=%d", startVolume(st.Settings)),
@@ -2116,6 +2117,27 @@ func (c *Controller) SeekFast(sec float64) error {
 // MuteNextLaunch makes the next file start muted (no sound before the
 // agent API's muted play could reach mpv); false withdraws it.
 func (c *Controller) MuteNextLaunch(on bool) { c.muteNext.Store(on) }
+
+const mpvUnlimitedCacheSecs = 3600000
+
+func mpvCacheSecs(v int) int {
+	if v == -1 {
+		return mpvUnlimitedCacheSecs
+	}
+	if v <= 0 {
+		return store.DefaultCacheSecs
+	}
+	return v
+}
+
+// ApplyCache updates the demuxer cache limits on a running mpv process.
+func (c *Controller) ApplyCache(sizeMb, secs int) {
+	if !c.IsRunning() {
+		return
+	}
+	_ = c.send("set_property", "demuxer-max-bytes", int64(max(64, sizeMb))<<20)
+	_ = c.send("set_property", "cache-secs", mpvCacheSecs(secs))
+}
 
 func (c *Controller) SetVolume(vol float64, muted bool) error {
 	_ = c.send("set_property", "volume", vol)
