@@ -264,8 +264,33 @@ func (c *Controller) EnhanceShaders() []string {
 	return c.anime4kPaths(e)
 }
 
+const (
+	// Native 4K (including scope 3840x1600 / 3840x2088 and 4:3 2880x2160):
+	// Anime4K's unconditional Restore CNN + Clamp passes cost heavy GPU at 4K
+	// with negligible benefit, so skip Anime4K automatically on native 4K.
+	anime4kSkipMaxDim = 3000
+	anime4kSkipMinDim = 1800
+)
+
+func anime4kSkipped(videoW, videoH int, speed float64) bool {
+	if speed > workerMaxSpeed {
+		return true
+	}
+	if videoW >= anime4kSkipMaxDim || videoH >= anime4kSkipMaxDim {
+		return true
+	}
+	return videoW > 0 && videoH > 0 && min(videoW, videoH) >= anime4kSkipMinDim
+}
+
 func (c *Controller) anime4kPaths(e Enhance) []string {
-	if c.VrEnabled() {
+	c.mu.Lock()
+	w, h, spd := c.snap.VideoWidth, c.snap.VideoHeight, c.snap.Speed
+	c.mu.Unlock()
+	return c.anime4kPathsFor(e, w, h, spd)
+}
+
+func (c *Controller) anime4kPathsFor(e Enhance, videoW, videoH int, speed float64) []string {
+	if c.VrEnabled() || anime4kSkipped(videoW, videoH, speed) {
 		return nil
 	}
 	names := anime4kChain(e.Anime4K, e.Anime4KHQ)
@@ -830,11 +855,11 @@ func (c *Controller) beforeSpeed(speed float64) {
 	}
 	r := v.(*enhRun)
 	r.mu.Lock()
-	if r.cc == nil || (r.want.Interp == "" && r.interp == "" && !r.copyHwdec) {
+	if r.cc == nil || (r.want.Interp == "" && r.interp == "" && !r.copyHwdec && r.want.Anime4K == "" && r.a4k == "") {
 		r.mu.Unlock()
 		return
 	}
-	if madeByWorker(r.interp) && speed > 1 {
+	if (madeByWorker(r.interp) && speed > 1) || (r.a4k != "" && speed > workerMaxSpeed) {
 		if r.resumeTimer != nil {
 			r.resumeTimer.Stop()
 			r.resumeTimer = nil
@@ -851,7 +876,7 @@ func (c *Controller) beforeSpeed(speed float64) {
 }
 
 // afterSpeed schedules re-attaching paused worker interpolation once the
-// fast-forward audio buffer drains, or refreshes motion pacing.
+// fast-forward audio buffer drains, or refreshes motion pacing and Anime4K.
 func (c *Controller) afterSpeed(speed float64) {
 	v, ok := enhRuns.Load(c)
 	if !ok {
@@ -859,7 +884,7 @@ func (c *Controller) afterSpeed(speed float64) {
 	}
 	r := v.(*enhRun)
 	r.mu.Lock()
-	if r.cc == nil || r.want.Interp == "" {
+	if r.cc == nil || (r.want.Interp == "" && r.want.Anime4K == "") {
 		r.mu.Unlock()
 		return
 	}
@@ -873,9 +898,9 @@ func (c *Controller) afterSpeed(speed float64) {
 		r.mu.Unlock()
 		return
 	}
-	isMot := isMotion(r.interp) || r.want.Interp == "motion"
+	needSync := isMotion(r.interp) || r.want.Interp == "motion" || (r.want.Anime4K != "" && r.a4k == "" && speed <= workerMaxSpeed)
 	r.mu.Unlock()
-	if isMot {
+	if needSync {
 		go c.syncEnhance(r, false)
 	}
 }
@@ -903,6 +928,7 @@ func (c *Controller) syncEnhanceAt(r *enhRun, force bool, speedOverride float64)
 	gamma := c.targetGamma
 	videoW := c.snap.VideoWidth
 	videoH := float64(c.snap.VideoHeight)
+	snapSpeed := c.snap.Speed
 	shownH := c.osd.H - c.osd.MT - c.osd.MB
 	wid := c.wid
 	c.mu.Unlock()
@@ -943,8 +969,23 @@ func (c *Controller) syncEnhanceAt(r *enhRun, force bool, speedOverride float64)
 		return err
 	}
 
-	// Anime4K: put back whenever the controller sent its own list.
-	want := c.anime4kPaths(r.want)
+	speed := 1.0
+	if speedOverride > 0 {
+		speed = speedOverride
+	} else if (r.want.Interp != "" && r.want.Interp != "amd") || r.want.Anime4K != "" {
+		if snapSpeed > 0 {
+			speed = snapSpeed
+		}
+		if raw, err := cc.call(time.Second, "get_property", "speed"); err == nil {
+			if v := rawFloat(raw); v > 0 {
+				speed = v
+			}
+		}
+	}
+
+	// Anime4K: put back whenever the controller sent its own list; auto-skip
+	// on native 4K sources and high playback speeds.
+	want := c.anime4kPathsFor(r.want, videoW, int(videoH), speed)
 	wantKey := strings.Join(want, "|")
 	if force || wantKey != r.a4k || shaderKey != r.shaderSeen {
 		var cur []string
@@ -1027,17 +1068,6 @@ func (c *Controller) syncEnhanceAt(r *enhRun, force bool, speedOverride float64)
 		switch r.want.Interp {
 		case "motion", "xess":
 			hz = winx.WindowRefresh(wid)
-		}
-		speed := 1.0
-		if speedOverride > 0 {
-			speed = speedOverride
-		} else if r.want.Interp != "" && r.want.Interp != "amd" {
-			// Played faster, more frames a second come out.
-			if raw, err := cc.call(time.Second, "get_property", "speed"); err == nil {
-				if v := rawFloat(raw); v > 0 {
-					speed = v
-				}
-			}
 		}
 		effFps := baseFps
 		if r.want.Interp != "" && r.want.Interp != "amd" {

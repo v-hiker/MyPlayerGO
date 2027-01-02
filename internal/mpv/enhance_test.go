@@ -577,3 +577,60 @@ func TestAnime4KBundleMainHookClamp(t *testing.T) {
 		t.Fatal("bundle was not regenerated after source shader changed")
 	}
 }
+
+func TestAnime4KAutoSkip4KAndSpeed(t *testing.T) {
+	cases := []struct {
+		w, h  int
+		speed float64
+		skip  bool
+	}{
+		{1920, 1080, 1.0, false},
+		{1920, 1080, 1.5, false},
+		{1280, 720, 1.0, false},
+		{2560, 1440, 1.0, false},
+		{0, 360, 1.0, false},
+		{3840, 2160, 1.0, true},
+		{3840, 2088, 1.0, true},
+		{3840, 1600, 1.0, true},
+		{4096, 2160, 1.0, true},
+		{2160, 3840, 1.0, true},
+		{2880, 2160, 1.0, true},
+		{1920, 1080, 2.0, true},
+		{1920, 1080, 2.5, true},
+		{1280, 720, 3.0, true},
+	}
+	for _, tc := range cases {
+		if got := anime4kSkipped(tc.w, tc.h, tc.speed); got != tc.skip {
+			t.Errorf("anime4kSkipped(%d, %d, %.1f) = %v, want %v", tc.w, tc.h, tc.speed, got, tc.skip)
+		}
+	}
+
+	root := t.TempDir()
+	c := &Controller{portableRoot: root}
+	dir := c.anime4kDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range Anime4KFiles() {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("//!HOOK MAIN\nvec4 hook() { return vec4(1.0); }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := Enhance{Anime4K: "a"}
+	if len(c.anime4kPathsFor(e, 1920, 1080, 1.0)) == 0 {
+		t.Fatal("expected Anime4K active on 1080p @ 1.0x")
+	}
+	if got := c.anime4kPathsFor(e, 3840, 2088, 1.0); got != nil {
+		t.Fatalf("expected Anime4K skipped on native 4K, got %v", got)
+	}
+	if got := c.anime4kPathsFor(e, 1920, 1080, 3.0); got != nil {
+		t.Fatalf("expected Anime4K skipped at 3.0x speed, got %v", got)
+	}
+	if len(c.anime4kPathsFor(e, 1920, 1080, 1.0)) == 0 {
+		t.Fatal("expected Anime4K restored on 1080p @ 1.0x")
+	}
+	c.snap.VideoWidth, c.snap.VideoHeight, c.snap.Speed = 3840, 2088, 1.0
+	if got := c.anime4kPaths(e); got != nil {
+		t.Fatalf("expected anime4kPaths to respect controller snap 4K, got %v", got)
+	}
+}
