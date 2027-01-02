@@ -69,6 +69,7 @@ export const zhTW = {
     prevPage: '上一頁',
     nextPage: '下一頁',
     dontShowAgain: '不再顯示',
+    backToTop: '回到頂部',
     listSep: '、',
     commaSep: '，',
   },

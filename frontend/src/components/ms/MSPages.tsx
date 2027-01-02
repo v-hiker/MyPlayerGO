@@ -21,10 +21,10 @@ import { Stills } from '../Stills';
 import { usePlayingId } from '../../lib/playlist';
 import { PosterFlow, SectionHead, Shelf } from '../Shelf';
 import { MSLibraryCard, MSPosterCard, MSThumbCard } from './MSCards';
-import { fmtClock, fmtRuntime, linkRoute, msArt, routeFor, useImmersive, useMSActions, useMSItem, useMSNav, useMSOverridesVersion, type MSRoute } from './msCore';
+import { fmtClock, fmtRuntime, linkRoute, msArt, routeFor, useImmersive, useMSActions, useMSItem, useMSNav, useMSOverridesVersion, useMSVisible, type MSRoute } from './msCore';
 import { useWindowFocused } from '../../lib/ticker';
 import { REPORT_MS } from '../../lib/msHome';
-import { useChanged } from '../../lib/pages';
+import { mainScroll, useChanged } from '../../lib/pages';
 import { t, useT, type MessageKey } from '../../i18n';
 import type { ItemDetail, ItemPerson, MSFilter, MSLink, MSHome, MSItem, MSPerson, MSQuery, MSSort, MSSource, MSStream } from '../../types/app';
 
@@ -1339,8 +1339,19 @@ const Grid: React.FC<{ items: MSItem[]; wide?: boolean; loading: boolean }> = ({
 const PageHead: React.FC<{ title: string; meta?: React.ReactNode; children?: React.ReactNode }> = ({ title, meta, children }) => {
   const tr = useT();
   const nav = useMSNav();
+  const visible = useMSVisible();
+  const [stuck, setStuck] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    const sc = mainScroll();
+    if (!sc) return;
+    const sync = () => setStuck(sc.scrollTop > 8);
+    sync();
+    sc.addEventListener('scroll', sync, { passive: true });
+    return () => sc.removeEventListener('scroll', sync);
+  }, [visible]);
   return (
-    <div className="mb-5 flex flex-wrap items-center gap-3">
+    <div className="ms-page-head -mx-6 mb-3 flex flex-wrap items-center gap-3 px-6 py-2" data-stuck={stuck || undefined}>
       {nav.depth > 0 && <IconButton glyph="arrow-left" label={tr('common.back')} kbd="Backspace" tipSide="bottom" size="sm" onClick={nav.back} />}
       <h1 className="t-xl min-w-0 truncate font-semibold">{title}</h1>
       {meta !== undefined && (
@@ -1394,7 +1405,7 @@ export const MSLibraryPage: React.FC<{ serverId: string; view: MSItem }> = ({ se
   const sortLabel = tr(SORTS.find((s) => s.key === sort)?.labelKey ?? 'ms.sorts.name');
 
   return (
-    <div className="px-6 pt-1 pb-12">
+    <div className="px-6 pb-12">
       <PageHead title={view.name} meta={grid.total ? tr(inFolders ? 'browser.itemsCount' : 'home.itemCount', { count: grid.total }) : undefined}>
         <Segmented<MSFilter | 'all'>
           size="sm"
@@ -1496,7 +1507,7 @@ export const MSListPage: React.FC<{ serverId: string; title: string; query: MSQu
   const grid = useGrid(serverId, query, [JSON.stringify(query), fixed]);
   const shown = items ?? grid.items;
   return (
-    <div className="px-6 pt-1 pb-12">
+    <div className="px-6 pb-12">
       <PageHead title={title} meta={shown.length ? (fixed ? shown.length : grid.total) : undefined} />
       {!fixed && !grid.loading && shown.length === 0 ? <EmptyState icon="film" title={tr('ms.listEmpty')} /> : <Grid items={shown} wide={wide} loading={!fixed && grid.loading} />}
       {!fixed && grid.items.length < grid.total && <Sentinel onHit={grid.more} />}

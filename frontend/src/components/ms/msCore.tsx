@@ -90,6 +90,10 @@ function useWanted(id: string | undefined, open: (r: MSRoute) => void) {
  * mounted, hidden): page effects such as the dark theme follow it. */
 const MSVisibleContext = createContext(true);
 
+export function useMSVisible(): boolean {
+  return useContext(MSVisibleContext);
+}
+
 export const MSStack: React.FC<{ root: React.ReactNode; render: (r: MSRoute) => React.ReactNode; resetKey?: string; serverId?: string }> = ({ root, render, resetKey, serverId }) => {
   const [stack, setStack] = useState<MSRoute[]>([]);
   // Where each level was scrolled to (index 0: the root), so back returns

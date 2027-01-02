@@ -68,6 +68,7 @@ export const enUS = {
     prevPage: 'Previous Page',
     nextPage: 'Next Page',
     dontShowAgain: 'Dismiss',
+    backToTop: 'Back to Top',
     listSep: ', ',
     commaSep: ', ',
   },

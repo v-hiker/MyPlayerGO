@@ -67,6 +67,7 @@ export const zhCN = {
     prevPage: '上一页',
     nextPage: '下一页',
     dontShowAgain: '不再提示',
+    backToTop: '回到顶部',
     listSep: '、',
     commaSep: '，',
   },

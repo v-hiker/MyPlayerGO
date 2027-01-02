@@ -3,7 +3,7 @@ import { DropGuide } from './components/DropGuide';
 import { MediaDetail } from './components/MediaDetail';
 import { closeLocalDetail, openLocalDetail, setDetailPage, useLocalDetail } from './lib/detail';
 import { useBaseBack } from './lib/back';
-import { PageContext, takePlace, toPlace, type Page, type Place } from './lib/pages';
+import { mainScroll, PageContext, takePlace, toPlace, type Page, type Place } from './lib/pages';
 import { dropMSPlayed } from './components/ms/msCore';
 import { remoteIdOf } from './lib/historyArt';
 import { isMediaServerProtocol } from './lib/servers';
@@ -416,8 +416,44 @@ const ViewStage: React.FC<{ onOpenAddServer: () => void; onEditServer: (s: Mount
   );
 };
 
+const ScrollToTop: React.FC<{ resetKey: number }> = ({ resetKey }) => {
+  const tr = useT();
+  const { settings } = useApp();
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    const sc = mainScroll();
+    if (!sc) return;
+    const sync = () => setShow(sc.scrollTop > 420);
+    sync();
+    sc.addEventListener('scroll', sync, { passive: true });
+    const ro = new ResizeObserver(sync);
+    ro.observe(sc);
+    return () => {
+      sc.removeEventListener('scroll', sync);
+      ro.disconnect();
+    };
+  }, [resetKey]);
+  return (
+    <div className="scroll-top-wrap pointer-events-none absolute right-6 bottom-6 z-[25]" data-show={show || undefined}>
+      <button
+        type="button"
+        tabIndex={show ? 0 : -1}
+        aria-hidden={!show}
+        aria-label={tr('common.backToTop')}
+        data-tip={tr('common.backToTop')}
+        data-tip-side="left"
+        data-kubai-trigger
+        onClick={() => mainScroll()?.scrollTo({ top: 0, behavior: settings.motion === 'reduced' ? 'instant' : 'smooth' })}
+        className="scroll-top-btn app-no-drag flex h-10 w-10 items-center justify-center rounded-full"
+      >
+        <Glyph name="arrow-up" size={17} strokeWidth={2} />
+      </button>
+    </div>
+  );
+};
+
 const Shell: React.FC = () => {
-  const { isDesktop, settings, player, toast, booted } = useApp();
+  const { isDesktop, settings, player, toast, booted, pages } = useApp();
   const { servers } = useApp();
   const [editor, setEditor] = useState<{ open: boolean; server: MountServer | null }>(() => {
     const p = !isDesktop ? new URLSearchParams(window.location.search).get('editor') : null;
@@ -457,6 +493,7 @@ const Shell: React.FC = () => {
                 floats with it, above the blur. */}
             <div id="chrome-sub" className="pointer-events-none absolute inset-x-0 top-[58px] z-30 [&>*]:pointer-events-auto" />
             <ViewStage onOpenAddServer={() => setEditor({ open: true, server: null })} onEditServer={(s) => setEditor({ open: true, server: s })} />
+            <ScrollToTop resetKey={pages[pages.length - 1]?.id ?? 0} />
           </main>
         </div>
       </div>

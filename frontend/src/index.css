@@ -1553,6 +1553,67 @@ h1 .copy-name-btn { width: 32px; height: 32px; }
 .ms-home-btn:hover { background: var(--row-hover); }
 .ms-tabs { background: color-mix(in srgb, var(--bg-raised) 62%, transparent); box-shadow: inset 0 0 0 0.5px var(--line); }
 .ms-bar .btn-round:not([data-tone="accent"]) { background: color-mix(in srgb, var(--bg-raised) 62%, transparent); }
+.ms-page-head {
+  position: sticky;
+  top: calc(58px + var(--chrome-extra, 0px));
+  z-index: 20;
+  transition: background-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+}
+.ms-page-head[data-stuck="true"] {
+  background: color-mix(in srgb, var(--bg-canvas) 86%, transparent);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: inset 0 -0.5px 0 var(--line);
+}
+.ms-page-head[data-stuck="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -16px 0 auto 0;
+  height: 16px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--bg-canvas) 86%, transparent));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  mask-image: linear-gradient(to bottom, transparent, #000);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000);
+}
+[data-blur="off"] .ms-page-head[data-stuck="true"] {
+  background: var(--bg-canvas);
+}
+[data-blur="off"] .ms-page-head[data-stuck="true"]::before {
+  background: linear-gradient(to bottom, transparent, var(--bg-canvas));
+}
+
+.scroll-top-wrap {
+  opacity: 0;
+  transform: translateY(10px) scale(0.92);
+  transition: opacity var(--dur-2) var(--ease-out), transform var(--dur-3) var(--ease-spring);
+}
+.scroll-top-wrap[data-show="true"] {
+  opacity: 1;
+  transform: none;
+}
+.scroll-top-wrap[data-show="true"] .scroll-top-btn {
+  pointer-events: auto;
+}
+.scroll-top-btn {
+  background: color-mix(in srgb, var(--bg-raised) 84%, transparent);
+  color: var(--ink-1);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--shadow-float), inset 0 0 0 0.5px var(--line-strong);
+  transition: background-color var(--dur-1) var(--ease-out), transform var(--dur-2) var(--ease-spring), color var(--dur-1) var(--ease-out);
+}
+.scroll-top-btn:hover {
+  background: var(--bg-raised);
+  transform: translateY(-2px);
+}
+.scroll-top-btn:active {
+  transform: scale(0.92);
+}
+[data-blur="off"] .scroll-top-btn {
+  background: var(--bg-raised);
+}
 .ms-avatar { background: var(--accent-soft-strong); color: var(--accent-ink); font-weight: 600; }
 .ms-corner {
   position: absolute;
