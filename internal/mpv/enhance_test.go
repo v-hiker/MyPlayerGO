@@ -216,7 +216,9 @@ func TestInterp(t *testing.T) {
 	step := func(in string, pass bool) string {
 		sent = nil
 		if interpChanges(r, in, pass) {
-			if ctl.applyInterp(call, r.interp, in, 0, pass, func() float64 { return 239.76 }) {
+			ok, nextCopy := ctl.applyInterp(call, r.interp, in, 0, pass, r.copyHwdec, false, func() float64 { return 239.76 })
+			r.copyHwdec = nextCopy
+			if ok {
 				r.interp, r.passed = in, pass
 			} else {
 				r.interp, r.interpBad = "", in
@@ -279,6 +281,84 @@ func TestInterp(t *testing.T) {
 
 	refuse = true
 	has(step("nvidia:2", false), "vfpre", "hwdecauto")
+}
+
+func TestInterpSpeedKeepHwdecAndResumeDelay(t *testing.T) {
+	if workerPausedForSpeed("nvidia:2", 1.5) {
+		t.Fatal("1.5x should not pause worker interpolation")
+	}
+	if !workerPausedForSpeed("nvidia:2", 3.0) {
+		t.Fatal("3.0x should pause nvidia worker interpolation")
+	}
+	if !workerPausedForSpeed("xess:2", 2.0) {
+		t.Fatal("2.0x should pause xess worker interpolation")
+	}
+	if workerPausedForSpeed("motion", 3.0) {
+		t.Fatal("motion interpolation should not be gated by workerPausedForSpeed")
+	}
+
+	now := time.Now()
+	if !shouldDelayWorkerResume(false, "", "nvidia:2", true, now, now.Add(300*time.Millisecond)) {
+		t.Fatal("expected resume to be delayed inside debounce window")
+	}
+	if shouldDelayWorkerResume(false, "", "nvidia:2", true, now.Add(interpResumeDelay), now) {
+		t.Fatal("expected resume to proceed after debounce window")
+	}
+	if shouldDelayWorkerResume(true, "", "nvidia:2", true, now, now.Add(300*time.Millisecond)) {
+		t.Fatal("expected force=true to bypass resume delay")
+	}
+
+	ctl := &Controller{}
+	r := &enhRun{}
+	var sent []string
+	call := func(a ...any) error {
+		sent = append(sent, fmt.Sprint(a...))
+		return nil
+	}
+	step := func(in string, keepCopy bool) string {
+		sent = nil
+		ok, nextCopy := ctl.applyInterp(call, r.interp, in, 0, false, r.copyHwdec, keepCopy, func() float64 { return 120 })
+		r.copyHwdec = nextCopy
+		if ok {
+			r.interp = in
+		}
+		return strings.Join(sent, "; ")
+	}
+
+	// 1) Enable NVIDIA interpolation: switches to copyHwdec and adds @mpgnvfg.
+	s := step("nvidia:2", true)
+	if !strings.Contains(s, "hwdecd3d11va-copy") || !strings.Contains(s, "vfpre@mpgnvfg:") || !r.copyHwdec {
+		t.Fatalf("enable nvidia: %q copyHwdec=%v", s, r.copyHwdec)
+	}
+	// 2) Temporary pause at 3x (keepCopy=true): removes @mpgnvfg, keeps copyHwdec!
+	s = step("", true)
+	if !strings.Contains(s, "vfremove@mpgnvfg") || strings.Contains(s, "hwdec") || !r.copyHwdec {
+		t.Fatalf("pause at 3x should keep copyHwdec: %q copyHwdec=%v", s, r.copyHwdec)
+	}
+	// 3) Resume at 1x (wasCopy=true, keepCopy=true): adds @mpgnvfg without touching hwdec!
+	s = step("nvidia:2", true)
+	if !strings.Contains(s, "vfpre@mpgnvfg:") || strings.Contains(s, "hwdec") || !r.copyHwdec {
+		t.Fatalf("resume at 1x should not touch hwdec: %q copyHwdec=%v", s, r.copyHwdec)
+	}
+	// 4) Pause at 3x again, then user disables interpolation completely (keepCopy=false): restores hwdec!
+	_ = step("", true)
+	s = step("", false)
+	if !strings.Contains(s, "hwdecauto") || r.copyHwdec {
+		t.Fatalf("disabling interp while paused should restore hwdec: %q copyHwdec=%v", s, r.copyHwdec)
+	}
+	// 5) XeSS behaves the same way.
+	s = step("xess:2", true)
+	if !strings.Contains(s, "hwdecd3d11va-copy") || !strings.Contains(s, "vfpre@mpgnvfg:") || !r.copyHwdec {
+		t.Fatalf("enable xess: %q copyHwdec=%v", s, r.copyHwdec)
+	}
+	s = step("", true)
+	if !strings.Contains(s, "vfremove@mpgnvfg") || strings.Contains(s, "hwdec") || !r.copyHwdec {
+		t.Fatalf("pause xess should keep copyHwdec: %q copyHwdec=%v", s, r.copyHwdec)
+	}
+	s = step("", false)
+	if !strings.Contains(s, "hwdecauto") || r.copyHwdec {
+		t.Fatalf("disabling xess while paused should restore hwdec: %q copyHwdec=%v", s, r.copyHwdec)
+	}
 }
 
 func TestMotionMode(t *testing.T) {

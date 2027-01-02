@@ -621,6 +621,24 @@ func interpChanges(r *enhRun, in string, passthrough bool) bool {
 	return in != r.interp || inStep(in) && passthrough != r.passed
 }
 
+const (
+	// Above this playback speed (e.g. 2x, 2.5x hold, 3x quick speed), worker
+	// frame generation is paused temporarily so fast-forward stays responsive
+	// even on high-refresh displays.
+	workerMaxSpeed = 1.5
+	// After slowing back down, wait for the fast-forward audio buffer to drain
+	// before re-attaching @mpgnvfg so avsync does not spike.
+	interpResumeDelay = 600 * time.Millisecond
+)
+
+func workerPausedForSpeed(mode string, speed float64) bool {
+	return madeByWorker(mode) && speed > workerMaxSpeed
+}
+
+func shouldDelayWorkerResume(force bool, curInterp, nextInterp string, copyHwdec bool, now, resumeAt time.Time) bool {
+	return !force && !madeByWorker(curInterp) && madeByWorker(nextInterp) && copyHwdec && !resumeAt.IsZero() && now.Before(resumeAt)
+}
+
 // frcFilter is AMD's interpolation, searching at half size: integrated
 // GPUs keep up, and the frames it makes hardly differ.
 const frcFilter = "@mpgfrc:amf_frc=mv-search=performance"
@@ -629,8 +647,12 @@ const frcFilter = "@mpgfrc:amf_frc=mv-search=performance"
 // display needs mpv's display-synced timing, which nudges the audio's
 // speed; bitstreamed audio can't be, so the video gives way then.
 // displayHz is the display's exact rate, asked once no override hides it.
-func (c *Controller) applyInterp(call func(...any) error, from, to string, attempt int, passthrough bool, displayHz func() float64) bool {
+// wasCopy says whether mpv is already in copyHwdec mode for worker
+// interpolation; keepCopy keeps copyHwdec during temporary pauses (e.g.
+// high playback speed) so slowing back down does not rebuild the decoder.
+func (c *Controller) applyInterp(call func(...any) error, from, to string, attempt int, passthrough, wasCopy, keepCopy bool, displayHz func() float64) (ok bool, nextCopy bool) {
 	fromWorker, toWorker := madeByWorker(from), madeByWorker(to)
+	nextCopy = wasCopy
 	if motionEvery(from) > 1 {
 		_ = call("set_property", "d3d11-sync-interval", 1)
 		_ = call("set_property", "display-fps-override", 0)
@@ -648,8 +670,9 @@ func (c *Controller) applyInterp(call func(...any) error, from, to string, attem
 		// Another display or speed: the filter stays as it is.
 	case fromWorker:
 		_ = call("vf", "remove", "@mpgnvfg")
-		if !toWorker {
+		if !toWorker && !keepCopy && nextCopy {
 			_ = call("set_property", "hwdec", c.hwdecSetting())
+			nextCopy = false
 		}
 	}
 	follow := func() bool {
@@ -673,30 +696,37 @@ func (c *Controller) applyInterp(call func(...any) error, from, to string, attem
 		if call("set_property", "interpolation", "motion") != nil || !follow() {
 			_ = call("set_property", "interpolation", "no")
 			_ = call("set_property", "video-sync", "audio")
-			return false
+			return false, nextCopy
 		}
 	case to == "amd":
-		return call("vf", "add", frcFilter) == nil
+		return call("vf", "add", frcFilter) == nil, nextCopy
 	case isXess(from) && isXess(to):
 		_ = follow()
 	case toWorker:
-		if !fromWorker {
+		if !nextCopy {
 			_ = call("set_property", "hwdec", copyHwdec(c.hwdecSetting()))
+			nextCopy = true
 		}
 		// First in the chain: RTX VSR and RTX HDR get its frames, at the
 		// film's own size.
 		if call("vf", "pre", workerFilter(c.dataDir(), to, attempt)) != nil {
-			_ = call("set_property", "hwdec", c.hwdecSetting())
+			if !wasCopy || !keepCopy {
+				_ = call("set_property", "hwdec", c.hwdecSetting())
+				nextCopy = false
+			}
 			if inStep(from) {
 				_ = call("set_property", "video-sync", "audio")
 			}
-			return false
+			return false, nextCopy
 		}
 		if isXess(to) {
 			_ = follow()
 		}
+	case !fromWorker && nextCopy && !keepCopy:
+		_ = call("set_property", "hwdec", c.hwdecSetting())
+		nextCopy = false
 	}
-	return true
+	return true, nextCopy
 }
 
 /* ---------- Applying and keeping it applied ---------- */
@@ -721,10 +751,16 @@ type enhRun struct {
 	vpp     string
 	vppNext string
 	// interp is the interpolation in place, passed whether it was set for
-	// bitstreamed audio; interpBad one mpv refused (not asked again).
-	interp    string
-	passed    bool
-	interpBad string
+	// bitstreamed audio; interpBad one mpv refused (not asked again);
+	// copyHwdec tracks whether mpv is currently in copyHwdec mode for worker
+	// interpolation; interpResumeAt delays re-attaching @mpgnvfg after
+	// slowing down from fast-forward.
+	interp         string
+	passed         bool
+	interpBad      string
+	copyHwdec      bool
+	interpResumeAt time.Time
+	resumeTimer    *time.Timer
 	// watch follows XeSS in place, off is why it isn't although chosen;
 	// attempt counts the choices.
 	// xessPixels is the size it was found to have the memory for.
@@ -783,14 +819,80 @@ func (c *Controller) ApplyEnhance(e Enhance) error {
 	return err
 }
 
+// beforeSpeed coordinates worker interpolation before a playback speed change.
+// Raising speed above normal detaches @mpgnvfg immediately while keeping
+// copyHwdec active; slowing back down schedules a short resume delay so the
+// speed change itself takes effect without waiting for the worker filter.
+func (c *Controller) beforeSpeed(speed float64) {
+	v, ok := enhRuns.Load(c)
+	if !ok {
+		return
+	}
+	r := v.(*enhRun)
+	r.mu.Lock()
+	if r.cc == nil || (r.want.Interp == "" && r.interp == "" && !r.copyHwdec) {
+		r.mu.Unlock()
+		return
+	}
+	if madeByWorker(r.interp) && speed > 1 {
+		if r.resumeTimer != nil {
+			r.resumeTimer.Stop()
+			r.resumeTimer = nil
+		}
+		r.interpResumeAt = time.Time{}
+		r.mu.Unlock()
+		c.syncEnhanceAt(r, false, speed)
+		return
+	}
+	if !madeByWorker(r.interp) && r.copyHwdec && speed <= workerMaxSpeed && r.want.Interp != "" {
+		r.interpResumeAt = time.Now().Add(interpResumeDelay)
+	}
+	r.mu.Unlock()
+}
+
+// afterSpeed schedules re-attaching paused worker interpolation once the
+// fast-forward audio buffer drains, or refreshes motion pacing.
+func (c *Controller) afterSpeed(speed float64) {
+	v, ok := enhRuns.Load(c)
+	if !ok {
+		return
+	}
+	r := v.(*enhRun)
+	r.mu.Lock()
+	if r.cc == nil || r.want.Interp == "" {
+		r.mu.Unlock()
+		return
+	}
+	if !madeByWorker(r.interp) && r.copyHwdec && !r.interpResumeAt.IsZero() && speed <= workerMaxSpeed {
+		if r.resumeTimer != nil {
+			r.resumeTimer.Stop()
+		}
+		r.resumeTimer = time.AfterFunc(interpResumeDelay, func() {
+			c.syncEnhance(r, false)
+		})
+		r.mu.Unlock()
+		return
+	}
+	isMot := isMotion(r.interp) || r.want.Interp == "motion"
+	r.mu.Unlock()
+	if isMot {
+		go c.syncEnhance(r, false)
+	}
+}
+
 // syncEnhance brings mpv in line with the setup; it says whether there is
 // anything left to watch.
 func (c *Controller) syncEnhance(r *enhRun, force bool) bool {
+	return c.syncEnhanceAt(r, force, 0)
+}
+
+func (c *Controller) syncEnhanceAt(r *enhRun, force bool, speedOverride float64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	c.mu.Lock()
 	cc := c.cmdc
+	curFilm := c.snap.Path
 	shaderKey := c.shaderList
 	toneKey := c.toneSent
 	hdrKey := fmt.Sprintf("%+v", c.hdr)
@@ -815,9 +917,21 @@ func (c *Controller) syncEnhance(r *enhRun, force bool) bool {
 		r.cc = cc
 		r.a4k, r.shaderSeen, r.vpp, r.vppNext = "", "", "", ""
 		r.interp, r.passed, r.interpBad = "", false, ""
+		r.copyHwdec, r.interpResumeAt = false, time.Time{}
+		if r.resumeTimer != nil {
+			r.resumeTimer.Stop()
+			r.resumeTimer = nil
+		}
 		r.sent = map[string]string{}
 		r.toneSeen, r.hdrSeen = "", ""
 		force = true
+	}
+	if force {
+		r.interpResumeAt = time.Time{}
+		if r.resumeTimer != nil {
+			r.resumeTimer.Stop()
+			r.resumeTimer = nil
+		}
 	}
 	call := func(args ...any) error {
 		wait := 2 * time.Second
@@ -890,11 +1004,11 @@ func (c *Controller) syncEnhance(r *enhRun, force bool) bool {
 		c.mu.Unlock()
 		r.hdrSeen = hdrKey
 
-		fps, displayFps := 0.0, 0.0
+		baseFps, displayFps := 0.0, 0.0
 		if r.want.Interp != "" {
 			// The film's own rate: the one the player shows doubles too.
 			if raw, err := cc.call(time.Second, "get_property", "container-fps"); err == nil {
-				fps = rawFloat(raw)
+				baseFps = rawFloat(raw)
 			}
 		}
 		displayHz := func() float64 {
@@ -914,29 +1028,64 @@ func (c *Controller) syncEnhance(r *enhRun, force bool) bool {
 		case "motion", "xess":
 			hz = winx.WindowRefresh(wid)
 		}
-		if r.want.Interp != "" && r.want.Interp != "amd" {
+		speed := 1.0
+		if speedOverride > 0 {
+			speed = speedOverride
+		} else if r.want.Interp != "" && r.want.Interp != "amd" {
 			// Played faster, more frames a second come out.
 			if raw, err := cc.call(time.Second, "get_property", "speed"); err == nil {
-				fps *= max(1, rawFloat(raw))
+				if v := rawFloat(raw); v > 0 {
+					speed = v
+				}
 			}
 		}
+		effFps := baseFps
+		if r.want.Interp != "" && r.want.Interp != "amd" {
+			effFps = baseFps * max(1, speed)
+		}
 		if r.want.Interp != "nvidia" && r.want.Interp != "xess" || (videoW > 0 && videoH > 0) {
-			in := interpMode(r.want, dovi, fps, displayFps, hz, videoW, int(videoH))
+			baseIn := interpMode(r.want, dovi, baseFps, displayFps, hz, videoW, int(videoH))
+			if madeByWorker(baseIn) && !workerReady(c.dataDir(), baseIn) {
+				baseIn = ""
+			}
+			if isXess(baseIn) && (r.off.why(float64(videoW)*videoH*baseFps) != "" || (r.off.film == curFilm && curFilm != "")) {
+				baseIn = ""
+			}
+			in := interpMode(r.want, dovi, effFps, displayFps, hz, videoW, int(videoH))
+			if workerPausedForSpeed(in, speed) {
+				in = ""
+			}
 			if madeByWorker(in) && !workerReady(c.dataDir(), in) {
 				in = ""
 			}
 			why := ""
 			if isXess(in) {
-				in, why = c.watchXess(r, in, float64(videoW)*videoH, fps)
+				in, why = c.watchXess(r, in, float64(videoW)*videoH, effFps)
+				if in == "" && why != "" {
+					baseIn = ""
+				}
+			}
+			keepCopy := madeByWorker(baseIn)
+			if shouldDelayWorkerResume(force, r.interp, in, r.copyHwdec, time.Now(), r.interpResumeAt) {
+				in = ""
 			}
 			c.setInterpOff(why)
 			if force {
 				r.interpBad = ""
 			}
-			if interpChanges(r, in, passthrough) {
-				if c.applyInterp(call, r.interp, in, r.attempt, passthrough, displayHz) {
+			if interpChanges(r, in, passthrough) || (r.copyHwdec && !keepCopy && !madeByWorker(in)) {
+				ok, nextCopy := c.applyInterp(call, r.interp, in, r.attempt, passthrough, r.copyHwdec, keepCopy, displayHz)
+				r.copyHwdec = nextCopy
+				if ok {
 					r.interp, r.passed = in, passthrough
 					r.watch = workerWatch{}
+					if madeByWorker(in) {
+						r.interpResumeAt = time.Time{}
+						if r.resumeTimer != nil {
+							r.resumeTimer.Stop()
+							r.resumeTimer = nil
+						}
+					}
 				} else {
 					r.interp, r.interpBad = "", in
 				}
@@ -976,7 +1125,7 @@ func (c *Controller) syncEnhance(r *enhRun, force bool) bool {
 			}
 		}
 	}
-	return !r.want.isDefault() || r.a4k != "" || r.vpp != "" || r.interp != "" || len(r.sent) > 0
+	return !r.want.isDefault() || r.a4k != "" || r.vpp != "" || r.interp != "" || r.copyHwdec || len(r.sent) > 0
 }
 
 // watchEnhance keeps the setup applied while anything of it is on.

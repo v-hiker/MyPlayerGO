@@ -382,6 +382,7 @@ type Controller struct {
 	restarts     int // playback-restart events so far
 	held         held
 	holdMu       sync.Mutex // orders Hold
+	speedMu      sync.Mutex // orders SetSpeed with interpolation sync
 	sleepAt      int64
 	sleepEnd     bool
 	aspectMode   string
@@ -2121,7 +2122,14 @@ func (c *Controller) SetVolume(vol float64, muted bool) error {
 	return c.send("set_property", "mute", muted)
 }
 
-func (c *Controller) SetSpeed(speed float64) error { return c.send("set_property", "speed", speed) }
+func (c *Controller) SetSpeed(speed float64) error {
+	c.speedMu.Lock()
+	defer c.speedMu.Unlock()
+	c.beforeSpeed(speed)
+	err := c.send("set_property", "speed", speed)
+	c.afterSpeed(speed)
+	return err
+}
 
 // SetReverse plays backward (or forward again). mpv decodes backward from
 // its cache, so it needs the demuxer cache, which is on.
