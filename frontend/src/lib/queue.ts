@@ -16,15 +16,22 @@ export const mediaClass = (m: MediaItem): MediaClass => (m.kind === 'image' ? 'i
 const same = (a: MediaItem, b: MediaItem) => (a.id && a.id === b.id) || (a.path && a.path === b.path);
 
 let folder: MediaItem[] = [];
+let folderTitle = '';
 
-export function registerFolderItems(items: MediaItem[]) {
+export function registerFolderItems(items: MediaItem[], title = '') {
   folder = items;
+  folderTitle = title;
 }
 
 /** The list an item about to play is in, [] when the folder on screen
  * doesn't hold it (the home page, the history). */
 export function listFor(item: MediaItem): PlaylistItem[] {
   const kind = mediaClass(item);
-  const list = folder.filter((m) => m.isRealFile !== false && mediaClass(m) === kind && !/\.iso$/i.test(m.path || ''));
+  const list = folder.filter((m) => (m.isRealFile !== false || Boolean(m.streamUrl)) && mediaClass(m) === kind && !/\.iso$/i.test(m.path || ''));
   return list.length > 1 && list.some((m) => same(m, item)) ? list.map(toPlaylistItem) : [];
+}
+
+/** The title of the registered list holding item, "" if none. */
+export function listTitleFor(item: MediaItem): string {
+  return folderTitle && listFor(item).length > 0 ? folderTitle : '';
 }

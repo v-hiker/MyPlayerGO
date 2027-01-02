@@ -23,7 +23,7 @@ import { accentInUse, LOOK_VARS, lookVars, themeInUse } from '../lib/pluginLook'
 import { loadPlugins, usePlugins } from '../lib/plugins';
 import { applyBlurOff } from '../lib/blurPref';
 import { driveKind } from '../lib/drives';
-import { listFor, mediaClass } from '../lib/queue';
+import { listFor, listTitleFor, mediaClass } from '../lib/queue';
 import { metaOf, playTitle } from '../lib/meta';
 import { mockListDirectory, mockTestServer, displayAddress, playablePath } from '../lib/servers';
 import type {
@@ -1500,6 +1500,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else if (prior && (prior.durationSec <= 0 || prior.positionSec < prior.durationSec - 20)) startSec = Math.floor(prior.positionSec);
         else if (!prior && item.progress > 0 && item.durationSec > 0) startSec = Math.floor(item.progress * item.durationSec);
       }
+      const list = listFor(item);
       void desktopBridge
         .playMediaFrom({
           path: playablePath(item),
@@ -1513,10 +1514,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // A library entry played without its match laid over it (the
           // history's rows) still shows the scraped logo.
           logoUrl: item.logoUrl || metaOf(item)?.logoUrl || undefined,
+          listTitle: list.length ? listTitleFor(item) || undefined : undefined,
           blurayMenu: opts?.blurayMenu,
           forceDirect: opts?.forceDirect,
           newWindow: Boolean(settings.multiInstance),
-        }, listFor(item))
+        }, list)
         .catch((err) => showToast(errorMessage(err)));
       return;
     }

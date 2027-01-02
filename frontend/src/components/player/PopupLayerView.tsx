@@ -8,6 +8,7 @@ import { StatsOverlay } from './StatsOverlay';
 import { HdrSplash } from './HdrSplash';
 import { TicketCue, type HotRect } from '../ticket/TicketCue';
 import { SkipButton } from './SkipButton';
+import { EnhanceHintPill } from './EnhanceHintPill';
 import { DanmakuLayer } from './DanmakuLayer';
 import { offsetRect, popupChannel, splashFormat, useStatsOpen, useViewport, type BusyState, type CardRequest, type Origin, type PopupMessage, type ScrubPreview } from './popupLayer';
 import type { PlayerController } from './usePlayer';
@@ -133,9 +134,9 @@ export const PopupLayerView: React.FC<{ ctl: PlayerController }> = ({ ctl }) => 
   // Where the layer takes the mouse while it is otherwise pass-through: the
   // statistics panel (its close button) and the 生成观影票根 prompt while
   // it shows, in this page's DIPs (one list: each reports its own part).
-  const hotParts = useRef<{ stats: HotRect[]; cue: HotRect[]; skip: HotRect[] }>({ stats: [], cue: [], skip: [] });
+  const hotParts = useRef<{ stats: HotRect[]; cue: HotRect[]; skip: HotRect[]; hint: HotRect[] }>({ stats: [], cue: [], skip: [], hint: [] });
   const sendHot = useCallback(() => {
-    void desktopBridge.playerPopupHot([...hotParts.current.stats, ...hotParts.current.cue, ...hotParts.current.skip]).catch(() => {});
+    void desktopBridge.playerPopupHot([...hotParts.current.stats, ...hotParts.current.cue, ...hotParts.current.skip, ...hotParts.current.hint]).catch(() => {});
   }, []);
   // 跳过片头/片尾: the pill takes the mouse only while it shows.
   const [skipOn, setSkipOn] = useState(false);
@@ -143,6 +144,13 @@ export const PopupLayerView: React.FC<{ ctl: PlayerController }> = ({ ctl }) => 
     (r: HotRect | null) => {
       hotParts.current.skip = r ? [r] : [];
       setSkipOn(Boolean(r));
+      sendHot();
+    },
+    [sendHot],
+  );
+  const onHintRect = useCallback(
+    (r: HotRect | null) => {
+      hotParts.current.hint = r ? [r] : [];
       sendHot();
     },
     [sendHot],
@@ -240,6 +248,7 @@ export const PopupLayerView: React.FC<{ ctl: PlayerController }> = ({ ctl }) => 
       <BusySpinner busy={busy} />
       <TicketCue path={ctl.snap.path} surface="layer" onRect={onCueRect} />
       <SkipButton ctl={ctl} surface="layer" onRect={onSkipRect} />
+      <EnhanceHintPill ctl={ctl} surface="layer" top={14} onRect={onHintRect} />
       <ScrubBubble preview={scrub} origin={origin} />
       <PlayerCard
         kind={card?.kind ?? null}

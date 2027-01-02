@@ -792,8 +792,163 @@ type enhRun struct {
 	watch      workerWatch
 	xessPixels float64
 	off        xessOff
+	perf       enhancePerfWatch
 	attempt    int
 	watching   bool
+}
+
+const (
+	perfWarmup      = 4 * time.Second
+	perfSampleEvery = time.Second
+	perfBadStreak   = 3
+)
+
+type enhancePerfWatch struct {
+	film      string
+	sig       string
+	steadyAt  time.Time
+	sampleAt  time.Time
+	lastDrops int64
+	badStreak int
+	hintedKey string
+}
+
+// step evaluates one tick of playback performance while GPU-heavy
+// enhancements are active. Returns (trigger, clear):
+// - clear: clear any displayed hint (film/features changed or no heavy features)
+// - trigger: sustained frame drops detected, emit EnhanceHint once for (film, sig)
+func (w *enhancePerfWatch) step(
+	now time.Time,
+	film string,
+	features []string,
+	steady bool,
+	baseFps, expectedFps, liveFps float64,
+	readDrops func() (int64, bool),
+) (trigger bool, clear bool) {
+	sig := strings.Join(features, ",")
+	if len(features) == 0 {
+		had := w.sig != "" || w.hintedKey != ""
+		*w = enhancePerfWatch{}
+		return false, had
+	}
+	if film != w.film || sig != w.sig {
+		w.film, w.sig = film, sig
+		w.steadyAt, w.sampleAt = time.Time{}, time.Time{}
+		w.lastDrops, w.badStreak = 0, 0
+		return false, true
+	}
+	hintKey := film + "|" + sig
+	if w.hintedKey == hintKey {
+		return false, false
+	}
+	if !steady {
+		w.steadyAt, w.sampleAt = time.Time{}, time.Time{}
+		w.badStreak = 0
+		return false, false
+	}
+	if w.steadyAt.IsZero() {
+		w.steadyAt = now
+		return false, false
+	}
+	if now.Sub(w.steadyAt) < perfWarmup {
+		return false, false
+	}
+	if !w.sampleAt.IsZero() && now.Sub(w.sampleAt) < perfSampleEvery {
+		return false, false
+	}
+	drops, ok := readDrops()
+	if !ok {
+		return false, false
+	}
+	if w.sampleAt.IsZero() || drops < w.lastDrops {
+		w.sampleAt = now
+		w.lastDrops = drops
+		w.badStreak = 0
+		return false, false
+	}
+	dt := now.Sub(w.sampleAt).Seconds()
+	delta := drops - w.lastDrops
+	w.sampleAt = now
+	w.lastDrops = drops
+	if dt <= 0 {
+		return false, false
+	}
+	if expectedFps <= 0 {
+		expectedFps = baseFps
+	}
+	if expectedFps <= 0 {
+		expectedFps = 24
+	}
+	dropRate := float64(delta) / dt
+	minDropRate := max(6.0, expectedFps*0.20)
+	slowRender := baseFps >= 15 && liveFps > 0 && liveFps < baseFps*0.75 && delta >= 2
+	if (delta > 0 && dropRate >= minDropRate) || slowRender {
+		w.badStreak++
+	} else {
+		w.badStreak = 0
+	}
+	if w.badStreak >= perfBadStreak {
+		w.hintedKey = hintKey
+		return true, false
+	}
+	return false, false
+}
+
+func activeHeavyEnhance(r *enhRun) []string {
+	var out []string
+	if r.interp != "" {
+		out = append(out, "interp")
+	}
+	if r.a4k != "" {
+		out = append(out, "anime4k")
+	}
+	if strings.Contains(r.vpp, "scaling-mode=") {
+		out = append(out, "vsr")
+	}
+	if strings.Contains(r.vpp, "nvidia-true-hdr=yes") {
+		out = append(out, "rtxhdr")
+	}
+	return out
+}
+
+func expectedInterpFps(interp string, baseFps, displayFps float64) float64 {
+	if interp == "" {
+		return baseFps
+	}
+	if strings.HasPrefix(interp, "nvidia:") {
+		n := 2
+		_, _ = fmt.Sscanf(interp, "nvidia:%d", &n)
+		out := baseFps * float64(max(n, 2))
+		if displayFps > 0 && out > displayFps {
+			return displayFps
+		}
+		return out
+	}
+	if isXess(interp) || interp == "amd" {
+		out := baseFps * 2
+		if displayFps > 0 && out > displayFps {
+			return displayFps
+		}
+		return out
+	}
+	if strings.HasPrefix(interp, "motion") {
+		if displayFps > 0 {
+			return displayFps / float64(motionEvery(interp))
+		}
+		return baseFps * 2
+	}
+	return baseFps
+}
+
+func (c *Controller) setEnhanceHint(h *EnhanceHint) {
+	c.mu.Lock()
+	cur := c.snap.EnhanceHint
+	same := (cur == nil && h == nil) || (cur != nil && h != nil && cur.Seq == h.Seq && slices.Equal(cur.Features, h.Features))
+	if !same {
+		c.snap.EnhanceHint = h
+		c.dirty = true
+	}
+	c.mu.Unlock()
 }
 
 var enhRuns sync.Map // *Controller → *enhRun
@@ -832,6 +987,10 @@ func (c *Controller) ApplyEnhance(e Enhance) error {
 	r.mu.Lock()
 	if e.Interp != r.want.Interp {
 		r.off, r.attempt = xessOff{}, r.attempt+1 // chosen anew: tried again
+	}
+	if e != r.want {
+		r.perf = enhancePerfWatch{}
+		c.setEnhanceHint(nil)
 	}
 	r.want = e
 	r.mu.Unlock()
@@ -936,6 +1095,8 @@ func (c *Controller) syncEnhanceAt(r *enhRun, force bool, speedOverride float64)
 	if cc == nil {
 		// No mpv: whatever was set went with it.
 		r.cc = nil
+		r.perf = enhancePerfWatch{}
+		c.setEnhanceHint(nil)
 		return !r.want.isDefault()
 	}
 	if cc != r.cc {
@@ -944,6 +1105,8 @@ func (c *Controller) syncEnhanceAt(r *enhRun, force bool, speedOverride float64)
 		r.a4k, r.shaderSeen, r.vpp, r.vppNext = "", "", "", ""
 		r.interp, r.passed, r.interpBad = "", false, ""
 		r.copyHwdec, r.interpResumeAt = false, time.Time{}
+		r.perf = enhancePerfWatch{}
+		c.setEnhanceHint(nil)
 		if r.resumeTimer != nil {
 			r.resumeTimer.Stop()
 			r.resumeTimer = nil
@@ -1153,6 +1316,39 @@ func (c *Controller) syncEnhanceAt(r *enhRun, force bool, speedOverride float64)
 				}
 				r.vppNext = ""
 			}
+		}
+
+		heavy := activeHeavyEnhance(r)
+		c.mu.Lock()
+		s := &c.snap
+		steady := s.Playing && !s.Seeking && !s.Loading && !s.Buffering && !s.EOF && !s.Audio && !s.Image && !s.Reverse && speed <= workerMaxSpeed
+		liveFps := s.FPS
+		c.mu.Unlock()
+		if len(heavy) > 0 && steady && baseFps <= 0 {
+			if raw, err := cc.call(time.Second, "get_property", "container-fps"); err == nil {
+				baseFps = rawFloat(raw)
+			}
+		}
+		readDrops := func() (int64, bool) {
+			rawFrame, err1 := cc.call(400*time.Millisecond, "get_property", "frame-drop-count")
+			rawDec, err2 := cc.call(400*time.Millisecond, "get_property", "decoder-frame-drop-count")
+			if err1 != nil && err2 != nil {
+				return 0, false
+			}
+			total := int64(rawFloat(rawFrame)) + int64(rawFloat(rawDec))
+			if strings.HasPrefix(r.interp, "motion") {
+				if rawDelayed, err3 := cc.call(400*time.Millisecond, "get_property", "vo-delayed-frame-count"); err3 == nil {
+					total += int64(rawFloat(rawDelayed))
+				}
+			}
+			return total, true
+		}
+		trigger, clearHint := r.perf.step(time.Now(), curFilm, heavy, steady, baseFps, expectedInterpFps(r.interp, baseFps, displayFps), liveFps, readDrops)
+		if clearHint {
+			c.setEnhanceHint(nil)
+		}
+		if trigger {
+			c.setEnhanceHint(&EnhanceHint{Seq: time.Now().UnixMilli(), Features: slices.Clone(heavy)})
 		}
 	}
 	return !r.want.isDefault() || r.a4k != "" || r.vpp != "" || r.interp != "" || r.copyHwdec || len(r.sent) > 0

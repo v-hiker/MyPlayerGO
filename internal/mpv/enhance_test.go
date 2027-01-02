@@ -634,3 +634,92 @@ func TestAnime4KAutoSkip4KAndSpeed(t *testing.T) {
 		t.Fatalf("expected anime4kPaths to respect controller snap 4K, got %v", got)
 	}
 }
+
+func TestEnhancePerfWatch(t *testing.T) {
+	var w enhancePerfWatch
+	t0 := time.Unix(1000, 0)
+	drops := int64(0)
+	reads := 0
+	read := func() (int64, bool) {
+		reads++
+		return drops, true
+	}
+	feats := []string{"interp", "rtxhdr"}
+
+	// First call sets film/sig and clears any stale hint.
+	trig, clr := w.step(t0, "a.mkv", feats, true, 60, 120, 60, read)
+	if trig || !clr || reads != 0 {
+		t.Fatalf("init step: trig=%v clr=%v reads=%d", trig, clr, reads)
+	}
+	// Starts steady warmup clock at t0+1s.
+	if trig, clr := w.step(t0.Add(1*time.Second), "a.mkv", feats, true, 60, 120, 60, read); trig || clr || reads != 0 {
+		t.Fatalf("steady start: trig=%v clr=%v reads=%d", trig, clr, reads)
+	}
+	// Warmup ignores drops (and does not poll mpv).
+	drops = 500
+	trig, clr = w.step(t0.Add(4*time.Second), "a.mkv", feats, true, 60, 120, 15, read)
+	if trig || clr || reads != 0 {
+		t.Fatalf("warmup should not trigger or read: trig=%v clr=%v reads=%d", trig, clr, reads)
+	}
+	// First sample after warmup (t0+5s - t0+1s = 4s) only establishes baseline.
+	trig, _ = w.step(t0.Add(5*time.Second), "a.mkv", feats, true, 60, 120, 60, read)
+	if trig || reads != 1 {
+		t.Fatalf("baseline: trig=%v reads=%d", trig, reads)
+	}
+	// Brief 2s drop spike followed by recovery must not trigger.
+	drops += 30
+	if trig, _ := w.step(t0.Add(6*time.Second), "a.mkv", feats, true, 60, 120, 60, read); trig {
+		t.Fatal("1st bad window must not trigger")
+	}
+	drops += 30
+	if trig, _ := w.step(t0.Add(7*time.Second), "a.mkv", feats, true, 60, 120, 60, read); trig {
+		t.Fatal("2nd bad window must not trigger")
+	}
+	// Recovery resets streak.
+	drops += 2
+	if trig, _ := w.step(t0.Add(8*time.Second), "a.mkv", feats, true, 60, 120, 60, read); trig {
+		t.Fatal("recovery must not trigger")
+	}
+	// Non-steady resets streak.
+	drops += 30
+	_, _ = w.step(t0.Add(9*time.Second), "a.mkv", feats, true, 60, 120, 60, read)
+	_, _ = w.step(t0.Add(10*time.Second), "a.mkv", feats, false, 60, 120, 60, read)
+	// Needs a fresh warmup after steady resumes.
+	drops += 100
+	if trig, _ := w.step(t0.Add(11*time.Second), "a.mkv", feats, true, 60, 120, 15, read); trig {
+		t.Fatal("re-warmup must not trigger")
+	}
+	// Baseline after re-warmup.
+	if trig, _ := w.step(t0.Add(16*time.Second), "a.mkv", feats, true, 60, 120, 15, read); trig {
+		t.Fatal("post-rewarmup baseline must not trigger")
+	}
+	// 3 consecutive slow-render windows trigger once.
+	drops += 3
+	if trig, _ := w.step(t0.Add(17*time.Second), "a.mkv", feats, true, 60, 120, 15, read); trig {
+		t.Fatal("slow render 1 must not trigger")
+	}
+	drops += 3
+	if trig, _ := w.step(t0.Add(18*time.Second), "a.mkv", feats, true, 60, 120, 15, read); trig {
+		t.Fatal("slow render 2 must not trigger")
+	}
+	drops += 3
+	if trig, _ := w.step(t0.Add(19*time.Second), "a.mkv", feats, true, 60, 120, 15, read); !trig {
+		t.Fatal("slow render 3 should trigger")
+	}
+	// Never re-triggers for same (film, sig).
+	drops += 100
+	if trig, _ := w.step(t0.Add(20*time.Second), "a.mkv", feats, true, 60, 120, 15, read); trig {
+		t.Fatal("should not re-trigger for same film/sig")
+	}
+	// Changing features clears hint and allows re-evaluation.
+	trig, clr = w.step(t0.Add(21*time.Second), "a.mkv", []string{"rtxhdr"}, true, 60, 60, 60, read)
+	if trig || !clr {
+		t.Fatalf("changing features should clear: trig=%v clr=%v", trig, clr)
+	}
+	// Empty features clears immediately without calling readDrops.
+	readsBefore := reads
+	trig, clr = w.step(t0.Add(22*time.Second), "a.mkv", nil, true, 60, 60, 60, read)
+	if trig || !clr || reads != readsBefore {
+		t.Fatalf("empty features: trig=%v clr=%v reads delta=%d", trig, clr, reads-readsBefore)
+	}
+}

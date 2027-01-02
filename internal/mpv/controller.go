@@ -169,8 +169,11 @@ type LiveSnapshot struct {
 	Notice *PlayerNotice `json:"notice,omitempty"`
 	// InterpOff is why the 插帧 chosen isn't at work: "stopped" (its program
 	// gave up), "memory" (too little is free), "failed" (it didn't start).
-	InterpOff    string `json:"interpOff,omitempty"`
-	AnalysisMode string `json:"analysisMode"`
+	InterpOff string `json:"interpOff,omitempty"`
+	// EnhanceHint warns once per film/setup when active GPU-heavy
+	// enhancements cause sustained frame drops.
+	EnhanceHint  *EnhanceHint `json:"enhanceHint,omitempty"`
+	AnalysisMode string       `json:"analysisMode"`
 	// AnalysisOverlays are HDR 分析's measuring overlays.
 	AnalysisOverlays AnalysisOverlays `json:"analysisOverlays"`
 	SplitCompare     bool             `json:"splitCompare"`
@@ -230,6 +233,8 @@ type PlayRequest struct {
 	ReportItemID string `json:"reportItemId,omitempty"`
 	// LogoURL is the title's logo (a media server's), shown by the player.
 	LogoURL string `json:"logoUrl,omitempty"`
+	// ListTitle names the page list (e.g. Emby folder) passed alongside PlayMediaFrom.
+	ListTitle string `json:"listTitle,omitempty"`
 	// DisplayPath is the stable address recorded in history (smb://…, a
 	// WebDAV URL) when Path is a gateway URL of this run.
 	DisplayPath string `json:"displayPath,omitempty"`

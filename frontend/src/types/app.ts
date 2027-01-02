@@ -1367,6 +1367,8 @@ export interface BDJStatus {
   runtimeSizeMb?: number;
 }
 
+export type EnhanceHintFeature = 'interp' | 'anime4k' | 'vsr' | 'rtxhdr';
+
 export interface MpvLiveSnapshot {
   running: boolean;
   loading: boolean;
@@ -1445,6 +1447,8 @@ export interface MpvLiveSnapshot {
   notice?: { seq: number; text: string };
   /** Why the 插帧 chosen isn't at work: its program gave up, too little memory is free, or it didn't start. */
   interpOff?: 'stopped' | 'memory' | 'failed';
+  /** One-shot hint when active GPU-heavy enhancements cause sustained frame drops. */
+  enhanceHint?: { seq: number; features: EnhanceHintFeature[] };
   discPlaylist?: string;
   discTitles?: DiscTitleItem[];
   analysisMode: AnalysisMode;

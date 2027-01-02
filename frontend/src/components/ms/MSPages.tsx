@@ -21,12 +21,13 @@ import { Stills } from '../Stills';
 import { usePlayingId } from '../../lib/playlist';
 import { PosterFlow, SectionHead, Shelf } from '../Shelf';
 import { MSLibraryCard, MSPosterCard, MSThumbCard } from './MSCards';
-import { fmtClock, fmtRuntime, linkRoute, msArt, routeFor, useImmersive, useMSActions, useMSItem, useMSNav, useMSOverridesVersion, useMSVisible, type MSRoute } from './msCore';
+import { fmtClock, fmtRuntime, linkRoute, msArt, msMedia, routeFor, useImmersive, useMSActions, useMSItem, useMSNav, useMSOverridesVersion, useMSVisible, type MSRoute } from './msCore';
+import { registerFolderItems } from '../../lib/queue';
 import { useWindowFocused } from '../../lib/ticker';
 import { REPORT_MS } from '../../lib/msHome';
 import { mainScroll, useChanged } from '../../lib/pages';
 import { t, useT, type MessageKey } from '../../i18n';
-import type { ItemDetail, ItemPerson, MSFilter, MSLink, MSHome, MSItem, MSPerson, MSQuery, MSSort, MSSource, MSStream } from '../../types/app';
+import type { ItemDetail, ItemPerson, MediaItem, MSFilter, MSLink, MSHome, MSItem, MSPerson, MSQuery, MSSort, MSSource, MSStream } from '../../types/app';
 
 /* ---------- Hero ---------- */
 
@@ -1402,6 +1403,12 @@ export const MSLibraryPage: React.FC<{ serverId: string; view: MSItem }> = ({ se
   }, [inFolders, dir, grid.items, grid.total]);
   const after = useAfterPlayback();
   useChanged(() => grid.refresh(), [after]);
+  const visible = useMSVisible();
+  useEffect(() => {
+    if (!visible) return;
+    const list = shownItems.map(msMedia).filter((m): m is MediaItem => Boolean(m));
+    registerFolderItems(list, view.name);
+  }, [visible, shownItems, view.name]);
   const sortLabel = tr(SORTS.find((s) => s.key === sort)?.labelKey ?? 'ms.sorts.name');
 
   return (
@@ -1506,6 +1513,12 @@ export const MSListPage: React.FC<{ serverId: string; title: string; query: MSQu
   const fixed = Boolean(items);
   const grid = useGrid(serverId, query, [JSON.stringify(query), fixed]);
   const shown = items ?? grid.items;
+  const visible = useMSVisible();
+  useEffect(() => {
+    if (!visible) return;
+    const list = shown.map(msMedia).filter((m): m is MediaItem => Boolean(m));
+    registerFolderItems(list, title);
+  }, [visible, shown, title]);
   return (
     <div className="px-6 pb-12">
       <PageHead title={title} meta={shown.length ? (fixed ? shown.length : grid.total) : undefined} />

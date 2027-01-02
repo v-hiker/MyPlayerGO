@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WhiteBr1ck/MyPlayerGO/internal/mpv"
 	"github.com/WhiteBr1ck/MyPlayerGO/internal/store"
@@ -114,4 +115,43 @@ func TestPlaylistOfFolder(t *testing.T) {
 	if _, songs := a.playlistOf(mpv.PlayRequest{DisplayPath: at("song.mp3"), ServerID: "local"}, true); len(songs) != 1 || songs[0].ThumbURL != "" {
 		t.Fatalf("songs: %+v", songs)
 	}
+}
+
+func TestPlaylistMediaServerFolderList(t *testing.T) {
+	a := newTestAPI(t)
+	_ = a.store.Update(func(st *store.State) {
+		st.Servers = append(st.Servers, store.MountServer{ID: "srv-emby", Name: "Emby", Protocol: "Emby"})
+	})
+	req := mpv.PlayRequest{
+		ServerID:     "srv-emby",
+		DisplayPath:  "http://emby.local:8096/Videos/12345/stream?Static=true",
+		ReportItemID: "12345",
+		ListTitle:    "Folder A",
+	}
+	if got := a.folderTitle(req); got != "Folder A" {
+		t.Fatalf("folderTitle with ListTitle = %q, want Folder A", got)
+	}
+	reqNoTitle := req
+	reqNoTitle.ListTitle = ""
+	if got := a.folderTitle(reqNoTitle); got != "" {
+		t.Fatalf("folderTitle without ListTitle for Emby = %q, want empty", got)
+	}
+
+	given := []PlaylistItem{
+		{Title: "First", Path: "http://emby.local:8096/Videos/12344/stream", ServerID: "srv-emby", MediaID: "srv-emby-12344", RemoteID: "12344"},
+		{Title: "Second", Path: "http://emby.local:8096/Videos/12345/stream", ServerID: "srv-emby", MediaID: "srv-emby-12345", RemoteID: "12345"},
+		{Title: "Third", Path: "http://emby.local:8096/Videos/12346/stream", ServerID: "srv-emby", MediaID: "srv-emby-12346", RemoteID: "12346"},
+	}
+	a.playlistFor(req, given)
+	for i := 0; i < 50; i++ {
+		st := a.playlistState()
+		if !st.Loading {
+			if st.Title != "Folder A" || st.Current != 1 || len(st.Items) != 3 || !st.HasPrev || !st.HasNext {
+				t.Fatalf("unexpected playlist state: %+v", st)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("playlistFor timed out")
 }

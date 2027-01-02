@@ -34,6 +34,7 @@ import { LiveBar, handleLiveKey, switchChannel } from './LiveBar';
 import { TicketCue } from '../ticket/TicketCue';
 import { cueHitAt, driveCue, useCue, useCueMaker, useCueRects } from '../ticket/cueState';
 import { SkipButton } from './SkipButton';
+import { EnhanceHintPill } from './EnhanceHintPill';
 import { driveSkip, pillHitAt, pillPoke, pillSkip, usePill, usePillRect, useSkipInfo } from './skipState';
 import { t, useT } from '../../i18n';
 import { useSubBar } from './subBar';
@@ -1841,6 +1842,7 @@ export const PlayerChrome: React.FC<{
           <HdrSplash format={splash} playKey={s.path} motion="full" />
           <TicketCue path={s.path} surface="overlay" lift={chromeShown ? (bottomRef.current?.offsetHeight ?? 96) - 8 : 0} />
           <SkipButton ctl={ctl} surface="overlay" lift={chromeShown ? (bottomRef.current?.offsetHeight ?? 96) - 8 : 0} />
+          <EnhanceHintPill ctl={ctl} surface="overlay" top={chromeShown ? 64 : 24} onAction={(msg) => flash(msg, 'sparkles')} />
           {bottomBar}
           {localFloats}
           <TooltipLayer />
@@ -1868,6 +1870,7 @@ export const PlayerChrome: React.FC<{
           {!remote && <HdrSplash format={splash} playKey={s.path} motion="full" compact />}
           {!remote && <TicketCue path={s.path} surface="local" />}
           {!remote && <SkipButton ctl={ctl} surface="local" />}
+          {!remote && <EnhanceHintPill ctl={ctl} surface="local" top={14} onAction={(msg) => flash(msg, 'sparkles')} />}
         </div>
         {bottomBar}
         {localFloats}

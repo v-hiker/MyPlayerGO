@@ -46,6 +46,7 @@ export function toPlaylistItem(m: MediaItem): PlaylistItem {
     thumbUrl: m.backdropUrl || m.posterUrl || undefined,
     durationSec: m.durationSec || undefined,
     progress: m.progress || undefined,
+    watched: m.watched || undefined,
     path: playablePath(m),
     serverId: m.serverId,
     mediaId: m.id,

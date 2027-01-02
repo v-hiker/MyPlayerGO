@@ -300,11 +300,17 @@ func onThisPC(p string) bool { return filepath.IsAbs(p) && !strings.Contains(p, 
 
 // folderTitle names the folder a file lies in.
 func (a *AppAPI) folderTitle(req mpv.PlayRequest) string {
+	if t := strings.TrimSpace(req.ListTitle); t != "" {
+		return t
+	}
 	if a.gateway != nil && strings.HasPrefix(req.DisplayPath, a.gateway.BaseURL) && vfs.IsImageFile(req.DisplayPath) {
 		return i18n.T("stills.title")
 	}
 	if onThisPC(req.DisplayPath) {
 		return filepath.Base(filepath.Dir(req.DisplayPath))
+	}
+	if srv, ok := a.serverByID(req.ServerID); ok && vfs.IsMediaServer(srv.Protocol) {
+		return ""
 	}
 	dir, _ := vfs.ParentAddress(req.DisplayPath)
 	dir = strings.TrimRight(dir, "/")

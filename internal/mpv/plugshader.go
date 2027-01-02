@@ -379,6 +379,13 @@ func drawn(cc *cmdConn) { _, _ = cc.call(10*time.Second, "get_property", "vo-pas
 
 /* ---------- Telling ---------- */
 
+// EnhanceHint warns the player once per film/setup when active GPU-heavy
+// enhancements cause sustained frame drops, offering one-click disable actions.
+type EnhanceHint struct {
+	Seq      int64    `json:"seq"`
+	Features []string `json:"features"` // subset of: "interp", "anime4k", "vsr", "rtxhdr"
+}
+
 // PlayerNotice is a line the player shows once (Seq tells two apart).
 type PlayerNotice struct {
 	Seq  int64  `json:"seq"`

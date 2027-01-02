@@ -278,6 +278,7 @@ export function msMedia(item: MSItem): MediaItem | null {
     originalTitle: item.seriesName || m.originalTitle,
     durationSec: dur,
     progress: item.played ? 0 : dur > 0 && pos > 0 ? pos / dur : 0,
+    watched: item.played,
     posterUrl: m.posterUrl || item.posterUrl || undefined,
     logoUrl: item.logoUrl || undefined,
     backdropUrl: item.thumbUrl || item.backdropUrl || m.backdropUrl,

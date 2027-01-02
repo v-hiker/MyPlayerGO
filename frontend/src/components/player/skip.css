@@ -106,3 +106,49 @@
 [data-motion="reduced"] .skip-pill[data-state="closed"] { animation: skip-fade-out 160ms linear both; }
 @keyframes skip-fade { from { opacity: 0; } }
 @keyframes skip-fade-out { to { opacity: 0; } }
+
+/* Lightweight GPU/enhancement frame-drop hint (zero backdrop blur cost). */
+.enhance-hint-wrap { transition: top 200ms var(--ease-out); }
+.enhance-hint-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 3px 5px 3px 12px;
+  border-radius: 999px;
+  background: rgba(18, 19, 24, 0.9);
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.55), inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  color: #fff;
+  pointer-events: auto;
+  animation: flash-in 200ms var(--ease-out) both;
+}
+.enhance-hint-pill[data-state="closed"] {
+  animation: flash-out 180ms var(--ease-in) both;
+  pointer-events: none;
+}
+.enhance-hint-action {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 140ms var(--ease-out);
+}
+.enhance-hint-action:hover { background: rgba(255, 255, 255, 0.24); }
+.enhance-hint-action:active { background: rgba(255, 255, 255, 0.3); }
+.enhance-hint-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, 0.65);
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.enhance-hint-close:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+[data-motion="reduced"] .enhance-hint-wrap { transition: none; }
+[data-motion="reduced"] .enhance-hint-pill { animation: skip-fade 160ms linear both; }
+[data-motion="reduced"] .enhance-hint-pill[data-state="closed"] { animation: skip-fade-out 140ms linear both; }
