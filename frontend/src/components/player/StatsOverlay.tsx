@@ -156,7 +156,9 @@ export const StatsOverlay: React.FC<{ open: boolean; top: number; left: number; 
   const decDrops = num(s['decoder-frame-drop-count']);
   const delayed = num(s['vo-delayed-frame-count']);
   const avsync = num(s['avsync']);
-  const srcPeak = num(vp['max-cll']) || num(vp['max-luma']);
+  const maxCll = num(vp['max-cll']);
+  const maxFall = num(vp['max-fall']);
+  const srcPeak = maxCll || num(vp['max-luma']);
   const outPeak = num(vt['max-luma']);
   const hw = str(s['hwdec-current']);
   const pix = str(vp['hw-pixelformat'])
@@ -171,6 +173,7 @@ export const StatsOverlay: React.FC<{ open: boolean; top: number; left: number; 
   const wantMade = interpolatedFps(s);
   const rateText = (v: number) => (live < 0 ? tr('player.stats.measuring') : s['pause'] === true ? tr('player.paused') : `${v.toFixed(1)} fps`);
   const gamma = str(vp.gamma);
+  const isHdr = num(s['mpg-dovi-profile']) > 0 || gamma === 'pq' || gamma === 'hlg';
   const range =
     num(s['mpg-dovi-profile']) > 0
       ? 'Dolby Vision'
@@ -228,6 +231,12 @@ export const StatsOverlay: React.FC<{ open: boolean; top: number; left: number; 
       <Section title={tr('player.stats.secColor')}>
         <Row k={tr('player.stats.dynamicRange')} v={`${range}${outRange ? tr('player.stats.rangeOut', { out: outRange }) : ''}`} />
         <Row k={tr('player.stats.source')} v={`${colorName(str(vp.primaries))}${sep}${colorName(str(vp.gamma))}${srcPeak > 0 ? `${sep}${Math.round(srcPeak)} nits` : ''}`} />
+        {(maxCll > 0 || maxFall > 0 || isHdr) && (
+          <Row
+            k={tr('player.info.maxCllFall')}
+            v={maxCll > 0 || maxFall > 0 ? `${Math.round(maxCll)} / ${Math.round(maxFall)} nit` : tr('player.info.untagged')}
+          />
+        )}
         {num(s['mpg-dovi-profile']) > 0 && (
           <Row
             k={tr('player.stats.dovi')}

@@ -235,7 +235,7 @@ export const PopupLayerView: React.FC<{ ctl: PlayerController }> = ({ ctl }) => 
     <div className="player-root fixed inset-0" data-theme="dark" data-audio={audio || undefined} onContextMenu={(e) => e.preventDefault()}>
       <DanmakuLayer ctl={ctl} />
       {card && <div className="absolute inset-0" onPointerDown={closeCard} />}
-      <StatsOverlay open={statsOn} top={12} left={12} kbd={primaryKbd(ctl.prefs.playerKeys, 'statsOverlay')} onRect={onStatsRect} />
+      <StatsOverlay open={statsOn} top={12} left={12} kbd={ctl.snap.image ? primaryKbd(ctl.prefs.playerKeys, 'statsOverlay') : primaryKbd(ctl.prefs.playerKeys, 'panelInfo') || primaryKbd(ctl.prefs.playerKeys, 'statsOverlay')} onRect={onStatsRect} />
       <HdrSplash format={splashFormat(ctl.snap, ctl.prefs.hdrSplash !== false)} playKey={ctl.snap.path} motion="full" />
       <BusySpinner busy={busy} />
       <TicketCue path={ctl.snap.path} surface="layer" onRect={onCueRect} />

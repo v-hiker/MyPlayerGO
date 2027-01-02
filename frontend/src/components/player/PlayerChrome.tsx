@@ -981,7 +981,10 @@ export const PlayerChrome: React.FC<{
           return true;
         }
         case 'statsOverlay': setStatsOpen(!statsOpen()); return true;
-        case 'panelInfo': toggleCardByKey('info'); return true;
+        case 'panelInfo':
+          if (c.snap.image) toggleCardByKey('info');
+          else setStatsOpen(!statsOpen());
+          return true;
         case 'panelChapters': toggleCardByKey(c.snap.live ? 'channels' : 'chapters'); return true;
         case 'hdrAnalysis': {
           const on = !analysisOn(c.snap);
@@ -1732,7 +1735,13 @@ export const PlayerChrome: React.FC<{
                 <MenuButton kind="chapters" icon="bookmark" label={s.hasBlurayMenu || (s.discTitles?.length ?? 0) > 1 ? tr('player.titlesAndChapters') : tr('player.cards.chapters')} kbd={primaryKbd(ctl.prefs.playerKeys, 'panelChapters')} open={card?.kind === 'chapters'} onToggle={toggleCard} />
               </>
             )}
-            <MenuButton kind="info" icon="info" label={tr('player.cards.info')} kbd={primaryKbd(ctl.prefs.playerKeys, 'panelInfo')} open={card?.kind === 'info'} onToggle={toggleCard} />
+            <IconButton
+              icon="info"
+              label={tr('player.stats.title')}
+              kbd={primaryKbd(ctl.prefs.playerKeys, 'panelInfo') || primaryKbd(ctl.prefs.playerKeys, 'statsOverlay')}
+              on={statsOn}
+              onClick={() => setStatsOpen(!statsOn)}
+            />
           </div>
           <div className={`pod ${overlayLayout ? 'glass' : ''}`}>
             {ctl.prefs.screenshotButton && <IconButton icon="camera" label={tr('player.screenshot')} kbd={primaryKbd(ctl.prefs.playerKeys, 'screenshot')} onClick={() => void actions.screenshot()} />}
@@ -1828,7 +1837,7 @@ export const PlayerChrome: React.FC<{
           {centerPop}
           <FlashPill feedback={chromeShown || feedback?.big ? null : feedback} />
           {topBar}
-          <StatsOverlay open={statsOn} top={logoUrl ? 132 : 100} left={24} kbd={primaryKbd(ctl.prefs.playerKeys, 'statsOverlay')} />
+          <StatsOverlay open={statsOn} top={logoUrl ? 132 : 100} left={24} kbd={s.image ? primaryKbd(ctl.prefs.playerKeys, 'statsOverlay') : primaryKbd(ctl.prefs.playerKeys, 'panelInfo') || primaryKbd(ctl.prefs.playerKeys, 'statsOverlay')} />
           <HdrSplash format={splash} playKey={s.path} motion="full" />
           <TicketCue path={s.path} surface="overlay" lift={chromeShown ? (bottomRef.current?.offsetHeight ?? 96) - 8 : 0} />
           <SkipButton ctl={ctl} surface="overlay" lift={chromeShown ? (bottomRef.current?.offsetHeight ?? 96) - 8 : 0} />
@@ -1855,7 +1864,7 @@ export const PlayerChrome: React.FC<{
           <div className="absolute inset-0" style={pictureCursor} onPointerMove={onPicturePointerMove} onPointerDown={onPicturePointerDown} onClick={onPictureClick} onContextMenu={onPictureContext} onWheel={onPictureWheel} />
           {s.audio && !(fullscreen && surface === 'window') && <MusicStage ctl={ctl} layer="deck" />}
           {stateCard}
-          {!remote && <StatsOverlay open={statsOn} top={TOP_H + 12} left={12} kbd={primaryKbd(ctl.prefs.playerKeys, 'statsOverlay')} />}
+          {!remote && <StatsOverlay open={statsOn} top={TOP_H + 12} left={12} kbd={s.image ? primaryKbd(ctl.prefs.playerKeys, 'statsOverlay') : primaryKbd(ctl.prefs.playerKeys, 'panelInfo') || primaryKbd(ctl.prefs.playerKeys, 'statsOverlay')} />}
           {!remote && <HdrSplash format={splash} playKey={s.path} motion="full" compact />}
           {!remote && <TicketCue path={s.path} surface="local" />}
           {!remote && <SkipButton ctl={ctl} surface="local" />}

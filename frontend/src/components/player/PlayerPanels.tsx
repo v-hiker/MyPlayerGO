@@ -2,20 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { primaryKbd } from '../../lib/shortcuts';
 import { Badge, IconButton, Segmented, Slider, Switch } from '../ui/Primitives';
 import { Glyph, Icon, type IconName } from '../icons/Icon';
-import { fmtNetSpeed, fmtTime } from './Scrubber';
-import { useTicker, type PlayerController } from './usePlayer';
+import { fmtTime } from './Scrubber';
+import { type PlayerController } from './usePlayer';
 import { trackMeta, trackName } from './tracks';
-import { setStatsOpen, useStatsOpen } from './popupLayer';
 import { ANALYSIS_RATES, analysisOn, anyOverlay, NO_OVERLAYS, saveRate, savedRate, setHdrAnalysis } from './hdrAnalysis';
 import { ExtDownload, extState, HDR_ID, presetName, useExtensions, useHdrPresets } from './playerExt';
-import { desktopBridge, isMacOS, notWindows, type FileRates } from '../../lib/bridge';
+import { desktopBridge, isMacOS, notWindows } from '../../lib/bridge';
 import { chapterStep } from './chapterStep';
 import { useScreenLight } from './screenLight';
 import { useSubStyling } from './subBar';
-import { fmtBits } from './StatsOverlay';
-import { interpolatedFps, sourceFps } from './frameRates';
 import { Select } from '../ui/Select';
-import { dynamicRangeFull, primariesFull, trackFullParts, transferFull, videoCodecFull } from '../../lib/mediaNames';
+import { dynamicRangeFull, primariesFull } from '../../lib/mediaNames';
 import type { AnalysisMode, AnalysisOverlays, AssOverrideScope, GamutMappingMode, HdrPreset, ToneMode } from '../../types/app';
 import { LIFT_DYNAMIC, curvePoints, modeLift, pq, type ToneSetup } from './toneCurve';
 import { t, useLocale, useT, type MessageKey } from '../../i18n';
@@ -956,160 +953,37 @@ const InfoRows: React.FC<{ rows: [string, string][] }> = ({ rows }) => (
 export const InfoPanel: React.FC<{ ctl: PlayerController; maxH: number }> = ({ ctl, maxH }) => {
   const tr = useT();
   const s = ctl.snap;
-  const statsOn = useStatsOpen();
   const screen = useScreenLight(Boolean(s.image));
-  const [samples, setSamples] = useState<number[]>([]);
-  const [net, setNet] = useState<number[]>([]);
-  const [live, setLive] = useState(() => ctl.live());
-  // null: being read; undefined: couldn't be.
-  const [rates, setRates] = useState<FileRates | null | undefined>(null);
-  useEffect(() => {
-    let on = true;
-    setRates(null);
-    if (!s.path || s.live) return;
-    desktopBridge
-      .playerFileRates()
-      .then((r) => on && setRates(r))
-      .catch(() => on && setRates(undefined));
-    return () => {
-      on = false;
-    };
-  }, [s.path, s.live]);
-  const [fps, setFps] = useState({ film: 0, made: 0 });
-  useEffect(() => {
-    let on = true;
-    const read = () =>
-      void desktopBridge
-        .mpvStats()
-        .then((r) => on && setFps({ film: sourceFps(r), made: interpolatedFps(r) }))
-        .catch(() => {});
-    read();
-    const t = window.setInterval(read, 1500);
-    return () => {
-      on = false;
-      window.clearInterval(t);
-    };
-  }, [s.path]);
-  const lastAt = useRef(0);
-  useTicker(() => {
-    const now = performance.now();
-    if (now - lastAt.current < 950) return;
-    lastAt.current = now;
-    const l = ctl.live();
-    setLive(l);
-    if (l.playing && l.bitrateMbps > 0) setSamples((p) => [...p.slice(-59), l.bitrateMbps]);
-    setNet((p) => [...p.slice(-59), l.netSpeed || 0]);
-  });
-  const netMax = Math.max(1, ...net) * 1.15;
-  const netPts = net.map((v, i) => `${((i / Math.max(1, net.length - 1)) * 300).toFixed(1)},${(40 - (v / netMax) * 36).toFixed(1)}`).join(' ');
-  const max = Math.max(1, ...samples) * 1.15;
-  const pts = samples.map((v, i) => `${((i / Math.max(1, samples.length - 1)) * 300).toFixed(1)},${(52 - (v / max) * 46).toFixed(1)}`).join(' ');
-  const avg = samples.length ? samples.reduce((a, b) => a + b, 0) / samples.length : 0;
-  const video = s.tracks.find((t) => t.type === 'video' && t.selected);
-  const audio = s.tracks.find((t) => t.type === 'audio' && t.selected);
-  const audioAt = s.tracks.filter((t) => t.type === 'audio' && !t.external).findIndex((t) => t.id === audio?.id);
-  const filmFps = fps.film || live.fps;
-  const rate = (v?: number, about?: boolean) =>
-    rates === null ? tr('player.info.reading') : !rates ? '—' : v ? (about ? tr('player.info.about', { val: fmtBits(v) }) : fmtBits(v)) : tr('player.info.untagged');
-  const rows: [string, string][] = [
-    [tr('player.info.resolution'), s.videoWidth ? `${s.videoWidth} × ${s.videoHeight}` : tr('common.unknown')],
-    [tr('player.info.fps'), filmFps ? `${filmFps.toFixed(3)} fps` : tr('common.unknown')],
-    ...(fps.made > 0 ? [[tr('player.info.fpsAfter'), `${fps.made.toFixed(3)} fps`] as [string, string]] : []),
-    [tr('player.info.videoCodec'), videoCodecFull(video?.codec || s.videoCodec, video?.profile)],
-    ...(s.live ? [] : [[tr('player.info.videoBitrate'), rate(rates?.video, rates?.videoAbout)] as [string, string]]),
-    [tr('player.info.dynamicRange'), dynamicRangeFull(s.hdrFormat, s.doviProfile, s.transfer)],
-    [tr('player.info.gamut'), s.primaries ? primariesFull(s.primaries) : tr('common.unknown')],
-    [tr('player.info.transfer'), s.transfer ? transferFull(s.transfer) : tr('common.unknown')],
-    [tr('player.info.maxCllFall'), s.maxCll ? `${Math.round(s.maxCll)} / ${Math.round(s.maxFall)} nit` : tr('player.info.untagged')],
-    [tr('player.info.audio'), audio ? trackFullParts(audio).join(tr('common.commaSep')) : tr('common.none')],
-    ...(audio && !audio.external && !s.live ? [[tr('player.info.audioBitrate'), rate(rates?.audio?.[audioAt])] as [string, string]] : []),
-    [tr('player.info.hwdec'), s.hwdecCurrent || tr('common.off')],
-  ];
-  if (s.image) {
-    const side = ((s.videoRotate ?? 0) / 90) % 2 !== 0;
-    const [w, h] = side ? [s.videoHeight, s.videoWidth] : [s.videoWidth, s.videoHeight];
-    return (
-      <div className="flex flex-col" style={{ maxHeight: maxH }}>
-        <PanelHead title={tr('player.cards.info')} />
-        <div className="scroll-area min-h-0 flex-1 space-y-4 px-3 pb-3" style={{ scrollbarGutter: 'auto' }}>
-          <InfoRows
-            rows={[
-              [tr('player.picture.name'), s.title],
-              [tr('player.picture.size'), w ? `${w} × ${h}\u2003${((w * h) / 1e6).toFixed(1)} MP` : tr('common.unknown')],
-              [tr('player.picture.format'), (s.path.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toUpperCase() || s.videoCodec],
-              [tr('player.info.dynamicRange'), dynamicRangeFull(s.hdrFormat, s.doviProfile, s.transfer)],
-              [tr('player.info.gamut'), s.primaries ? primariesFull(s.primaries) : tr('common.unknown')],
-              ...(s.maxCll ? [[tr('player.picture.light'), nits(s.maxCll, s.maxFall)] as [string, string]] : []),
-            ]}
-          />
-          {screen && (
-            <Group title={tr('player.picture.screen')}>
-              <InfoRows
-                rows={[
-                  ...(screen.name ? [[tr('player.picture.screenName'), screen.name] as [string, string]] : []),
-                  ['HDR', tr(screen.hdr ? 'common.on' : 'common.off')],
-                  ...(screen.max ? [[tr('player.picture.screenLight'), nits(screen.max, screen.maxFull)] as [string, string]] : []),
-                  ...(screen.edidMax ? [[tr('player.picture.screenEdid'), nits(screen.edidMax, screen.edidFull)] as [string, string]] : []),
-                  ...(screen.min ? [[tr('player.picture.screenMin'), `${Number(screen.min.toPrecision(2))} nit`] as [string, string]] : []),
-                ]}
-              />
-            </Group>
-          )}
-        </div>
-      </div>
-    );
-  }
+  if (!s.image) return null;
+  const side = ((s.videoRotate ?? 0) / 90) % 2 !== 0;
+  const [w, h] = side ? [s.videoHeight, s.videoWidth] : [s.videoWidth, s.videoHeight];
   return (
     <div className="flex flex-col" style={{ maxHeight: maxH }}>
-      <PanelHead title={tr('player.cards.info')}>
-        <button
-          type="button"
-          onClick={() => setStatsOpen(!statsOn)}
-          aria-pressed={statsOn}
-          data-tip-kbd={primaryKbd(ctl.prefs.playerKeys, 'statsOverlay')}
-          className="ease-ui rounded-full px-2.5 py-1 text-[12px] font-medium hover:bg-white/10"
-          style={{ background: statsOn ? 'var(--accent)' : 'rgba(255,255,255,0.08)', color: statsOn ? 'var(--accent-fg)' : 'rgba(255,255,255,0.8)' }}
-        >
-          {tr('player.info.videoStats')}
-        </button>
-      </PanelHead>
+      <PanelHead title={tr('player.cards.info')} />
       <div className="scroll-area min-h-0 flex-1 space-y-4 px-3 pb-3" style={{ scrollbarGutter: 'auto' }}>
-        <Group title={tr('player.info.liveBitrate')} action={<span className="t-xs t-num text-white/70">{live.bitrateMbps ? `${live.bitrateMbps.toFixed(1)} Mbps` : tr('player.info.waitingData')}</span>}>
-          <Plate className="!space-y-2">
-            {samples.length > 1 ? (
-              <svg viewBox="0 0 300 54" className="h-[54px] w-full" preserveAspectRatio="none">
-                <defs>
-                  <linearGradient id="ratefill" x1="0" x2="0" y1="0" y2="1">
-                    <stop offset="0" stopColor="var(--accent)" stopOpacity="0.45" />
-                    <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                <polygon points={`0,54 ${pts} 300,54`} fill="url(#ratefill)" />
-                <polyline points={pts} fill="none" stroke="var(--accent)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-              </svg>
-            ) : (
-              <div className="t-xs flex h-[54px] items-center justify-center text-white/40">{tr('player.info.bitrateHint')}</div>
-            )}
-            {/* Always there (dashes until data comes), so the card keeps its height. */}
-            <div className="t-xs t-num flex h-[16px] justify-between text-white/45">
-              <span>{tr('player.info.avg', { val: samples.length > 1 ? `${avg.toFixed(1)} Mbps` : '—' })}</span>
-              <span>{tr('player.info.peak', { val: samples.length > 1 ? `${Math.max(...samples).toFixed(1)} Mbps` : '—' })}</span>
-            </div>
-          </Plate>
-        </Group>
-        <Group title={tr('player.netSpeed')} action={<span className="t-xs t-num text-white/70">{fmtNetSpeed(live.netSpeed)}</span>}>
-          <Plate className="!space-y-2.5">
-            {net.length > 1 ? (
-              <svg viewBox="0 0 300 42" className="h-[42px] w-full" preserveAspectRatio="none">
-                <polyline points={netPts} fill="none" stroke="rgba(255,255,255,0.75)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-              </svg>
-            ) : (
-              <div className="t-xs flex h-[42px] items-center justify-center text-white/40">{tr('player.info.netSpeedHint')}</div>
-            )}
-            <ToggleRow label={tr('player.info.pinNetSpeed')} checked={ctl.netSpeedPinned} onChange={ctl.setNetSpeedPinned} />
-          </Plate>
-        </Group>
-        <InfoRows rows={rows} />
+        <InfoRows
+          rows={[
+            [tr('player.picture.name'), s.title],
+            [tr('player.picture.size'), w ? `${w} × ${h}\u2003${((w * h) / 1e6).toFixed(1)} MP` : tr('common.unknown')],
+            [tr('player.picture.format'), (s.path.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toUpperCase() || s.videoCodec],
+            [tr('player.info.dynamicRange'), dynamicRangeFull(s.hdrFormat, s.doviProfile, s.transfer)],
+            [tr('player.info.gamut'), s.primaries ? primariesFull(s.primaries) : tr('common.unknown')],
+            ...(s.maxCll ? [[tr('player.picture.light'), nits(s.maxCll, s.maxFall)] as [string, string]] : []),
+          ]}
+        />
+        {screen && (
+          <Group title={tr('player.picture.screen')}>
+            <InfoRows
+              rows={[
+                ...(screen.name ? [[tr('player.picture.screenName'), screen.name] as [string, string]] : []),
+                ['HDR', tr(screen.hdr ? 'common.on' : 'common.off')],
+                ...(screen.max ? [[tr('player.picture.screenLight'), nits(screen.max, screen.maxFull)] as [string, string]] : []),
+                ...(screen.edidMax ? [[tr('player.picture.screenEdid'), nits(screen.edidMax, screen.edidFull)] as [string, string]] : []),
+                ...(screen.min ? [[tr('player.picture.screenMin'), `${Number(screen.min.toPrecision(2))} nit`] as [string, string]] : []),
+              ]}
+            />
+          </Group>
+        )}
       </div>
     </div>
   );
